@@ -25,6 +25,8 @@ public class TransactionResp {
 
     private String note;
 
+    private String datePrecision;
+
     private String createdByUserUuid;
 
     private String createdByNickname;

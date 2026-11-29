@@ -20,7 +20,7 @@ Simon Ledger 的后端 API，负责用户登录、云端账本、成员权限、
 - 账本：创建、查询、编辑、删除、退出共享账本。
 - 成员：账本维度的 owner/admin/editor/viewer 权限。
 - 参与人：账本内分摊对象，支持绑定真实用户，也支持手动创建的普通参与人。
-- 流水：收入/支出 CRUD，支持参与人列表、垫付人、版本冲突检查。
+- 流水：收入/支出 CRUD，支持参与人列表、垫付人、日期精度（`TIME`/`DAY`）、版本冲突检查。
 - 邀请：查询当前邀请码、重新生成邀请码、预览邀请、加入账本。
 - 统计：汇总、分类统计、人员结余和代付结算。
 - 同步：写接口支持幂等 key，变更写入 `ledger_change_log` 并提供增量查询。
@@ -180,7 +180,7 @@ simon-ledger: <token>
 src/main/resources/application-prod.yml.example
 ```
 
-全新数据库直接执行当前 `001_init_schema.sql`（Fresh 001），其中已经包含流水付款人字段、五类实体的 `version` 字段和流水 `clientOperationId` 的 active-only 唯一键；随后必须依次执行 `003_add_admin_console.sql`、`006_anonymize_deleted_accounts.sql`、`007_add_ai_bookkeeping_access.sql`、`008_add_currency_rates_to_cny.sql`。即使不启用 AI，当前实体查询也依赖 007 的授权列；008 的汇率和审计列同样是新版 API 的基本结构。不要再对这类全新结构执行 `002`、`004` 或 `005`，否则会重复添加已有字段或索引。
+全新数据库直接执行当前 `001_init_schema.sql`（Fresh 001），其中已经包含流水付款人字段、五类实体的 `version` 字段和流水 `clientOperationId` 的 active-only 唯一键；随后必须依次执行 `003_add_admin_console.sql`、`006_anonymize_deleted_accounts.sql`、`007_add_ai_bookkeeping_access.sql`、`008_add_currency_rates_to_cny.sql`、`009_add_transaction_date_precision.sql`。即使不启用 AI，当前实体查询也依赖 007 的授权列；008 的汇率和审计列同样是新版 API 的基本结构。不要再对这类全新结构执行 `002`、`004` 或 `005`，否则会重复添加已有字段或索引。
 
 历史数据库只执行尚未应用的增量脚本，并严格按编号顺序升级：
 
@@ -192,7 +192,10 @@ sql/005_add_transaction_operation_uniqueness.sql
 sql/006_anonymize_deleted_accounts.sql
 sql/007_add_ai_bookkeeping_access.sql
 sql/008_add_currency_rates_to_cny.sql
+sql/009_add_transaction_date_precision.sql
 ```
+
+`009_add_transaction_date_precision.sql` 只新增 `date_precision`，已有行默认 `TIME`，不重写 `happened_at`。升级前建议先运行只读审计 `sql/audit_bookkeeping_legacy_rows.sql`，检查超长备注、未来日期、未配置币种等历史异常值；新写入会拒绝未来日期和账本未配置币种，但历史异常行只修改备注等未变化字段时仍可保存。
 
 `004_add_optimistic_versions.sql` 升级完成后，`user_account`、`ledger`、`ledger_member`、`ledger_person`、`ledger_transaction` 的 `version` 都应为 `INT NOT NULL DEFAULT 1`。
 
