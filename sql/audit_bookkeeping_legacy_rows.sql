@@ -34,6 +34,15 @@ WHERE t.deleted_at IS NULL
       ) IS NULL
 ORDER BY t.created_at DESC;
 
+-- 3b. Active transactions whose own currency code is empty or malformed.
+-- They remain readable and only block writes that try to change the currency.
+SELECT t.uuid, t.ledger_id, t.currency_code, t.amount, t.created_at
+FROM ledger_transaction t
+WHERE t.deleted_at IS NULL
+  AND (t.currency_code IS NULL
+       OR UPPER(TRIM(t.currency_code)) NOT REGEXP '^[A-Z][A-Z0-9]{2,15}$')
+ORDER BY t.created_at DESC;
+
 -- 4. Ledgers whose base currency itself is not a valid 3-16 character code.
 -- Such rows predate strict currency validation and should be fixed explicitly.
 SELECT l.uuid, l.name, l.base_currency_code

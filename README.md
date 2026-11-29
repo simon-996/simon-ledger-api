@@ -195,7 +195,7 @@ sql/008_add_currency_rates_to_cny.sql
 sql/009_add_transaction_date_precision.sql
 ```
 
-`009_add_transaction_date_precision.sql` 只新增 `date_precision`，已有行默认 `TIME`，不重写 `happened_at`。升级前建议先运行只读审计 `sql/audit_bookkeeping_legacy_rows.sql`，检查超长备注、未来日期、未配置币种等历史异常值；新写入会拒绝未来日期和账本未配置币种，但历史异常行只修改备注等未变化字段时仍可保存。
+`009_add_transaction_date_precision.sql` 只新增 `date_precision`，已有行默认 `TIME`，不重写 `happened_at`。升级前建议先运行只读审计 `sql/audit_bookkeeping_legacy_rows.sql`，检查超长备注、未来日期、未配置币种、非法流水币种代码等历史异常值；新写入会拒绝未来日期和账本未配置币种，但历史异常行只修改备注等未变化字段时仍可保存。
 
 `004_add_optimistic_versions.sql` 升级完成后，`user_account`、`ledger`、`ledger_member`、`ledger_person`、`ledger_transaction` 的 `version` 都应为 `INT NOT NULL DEFAULT 1`。
 
