@@ -871,7 +871,7 @@ class TransactionServiceConcurrencyTests {
         assertEquals("ledger-uuid", snapshot.getLedgerUuid());
         assertEquals(remote, snapshot.getVersion());
         assertEquals(Set.of("uuid", "ledgerUuid", "type", "payerPersonUuid", "amount", "currencyCode",
-                        "category", "note", "createdByUserUuid", "createdByNickname", "createdByAvatar",
+                        "category", "note", "datePrecision", "createdByUserUuid", "createdByNickname", "createdByAvatar",
                         "lastModifiedByUserUuid", "lastModifiedByNickname", "lastModifiedByAvatar",
                         "clientOperationId", "version", "happenedAt", "createdAt", "updatedAt", "personUuids"),
                 Arrays.stream(TransactionResp.class.getDeclaredFields())

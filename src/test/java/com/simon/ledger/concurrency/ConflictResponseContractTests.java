@@ -255,6 +255,7 @@ class ConflictResponseContractTests {
         snapshot.setCurrencyCode("CNY");
         snapshot.setCategory("餐饮");
         snapshot.setNote("远端备注");
+        snapshot.setDatePrecision("TIME");
         snapshot.setCreatedByUserUuid("creator-user-uuid");
         snapshot.setCreatedByNickname("创建者");
         snapshot.setCreatedByAvatar("creator.png");
@@ -272,7 +273,7 @@ class ConflictResponseContractTests {
 
         JsonNode remote = assertCommonContract(root, "transaction", "transaction-uuid", 3, 4, false);
         assertExactFields(remote, "uuid", "ledgerUuid", "type", "payerPersonUuid", "amount", "currencyCode",
-                "category", "note", "createdByUserUuid", "createdByNickname", "createdByAvatar",
+                "category", "note", "datePrecision", "createdByUserUuid", "createdByNickname", "createdByAvatar",
                 "lastModifiedByUserUuid", "lastModifiedByNickname", "lastModifiedByAvatar", "clientOperationId",
                 "version", "happenedAt", "createdAt", "updatedAt", "personUuids");
         assertText(remote, "uuid", "transaction-uuid");
@@ -283,6 +284,7 @@ class ConflictResponseContractTests {
         assertText(remote, "currencyCode", "CNY");
         assertText(remote, "category", "餐饮");
         assertText(remote, "note", "远端备注");
+        assertText(remote, "datePrecision", "TIME");
         assertText(remote, "createdByUserUuid", "creator-user-uuid");
         assertText(remote, "createdByNickname", "创建者");
         assertText(remote, "createdByAvatar", "creator.png");

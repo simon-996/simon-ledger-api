@@ -7,8 +7,10 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.simon.ledger.common.CurrencyRates;
 import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.LedgerRoles;
+import com.simon.ledger.common.TransactionDatePrecisions;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.common.exception.VersionConflictException;
 import com.simon.ledger.dto.req.TransactionCreateReq;
@@ -44,9 +46,11 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -111,9 +115,12 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
                     .map(LedgerTransactionPerson::getTransactionId)
                     .toList();
             if (transactionIds.isEmpty()) {
-                return emptyPage(req);
+                wrapper.eq(LedgerTransaction::getPayerPersonId, person.getId());
+            } else {
+                wrapper.and(w -> w.in(LedgerTransaction::getId, transactionIds)
+                        .or()
+                        .eq(LedgerTransaction::getPayerPersonId, person.getId()));
             }
-            wrapper.in(LedgerTransaction::getId, transactionIds);
         }
 
         IPage<LedgerTransaction> page = page(new Page<>(page(req), pageSize(req)), wrapper);
@@ -170,9 +177,15 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
                     lockedUsers,
                     payerPersonUuidMap(lockedPeople.payer()));
         }
+        String currencyCode = CurrencyRates.code(req.getCurrencyCode());
+        requireConfiguredCurrency(ledger, currencyCode);
+        String datePrecision = TransactionDatePrecisions.normalize(req.getDatePrecision());
+        LocalDateTime happenedAt = TransactionDatePrecisions.happenedAt(
+                req.getHappenedAt(), datePrecision);
+        requireNotFuture(happenedAt);
         Map<Long, UserAccount> lockedUsers = lockUsers(Stream.of(userId));
         LockedPeople lockedPeople = lockRequestedPeople(
-                ledger.getId(), req.getType(), req.getPayerPersonUuid(), req.getPersonUuids());
+                ledger.getId(), req.getType(), req.getPayerPersonUuid(), req.getPersonUuids(), null);
         List<LedgerPerson> people = lockedPeople.people();
         LedgerPerson payer = lockedPeople.payer();
 
@@ -182,14 +195,15 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         transaction.setType(req.getType());
         transaction.setPayerPersonId(payer == null ? null : payer.getId());
         transaction.setAmount(req.getAmount());
-        transaction.setCurrencyCode(req.getCurrencyCode().trim().toUpperCase());
+        transaction.setCurrencyCode(currencyCode);
         transaction.setCategory(req.getCategory().trim());
         transaction.setNote(normalize(req.getNote()));
+        transaction.setDatePrecision(datePrecision);
         transaction.setCreatedByUserId(userId);
         transaction.setLastModifiedByUserId(null);
         transaction.setClientOperationId(req.getClientOperationId().trim());
         transaction.setVersion(1);
-        transaction.setHappenedAt(req.getHappenedAt());
+        transaction.setHappenedAt(happenedAt);
         try {
             save(transaction);
         } catch (DuplicateKeyException duplicate) {
@@ -230,12 +244,16 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         com.simon.ledger.common.InputValues.amount(req.getAmount());
         Map<Long, UserAccount> lockedUsers = lockMutationUsers(transaction, userId);
         LockedPeople lockedPeople = lockRequestedPeople(
-                ledger.getId(), req.getType(), req.getPayerPersonUuid(), req.getPersonUuids());
+                ledger.getId(), req.getType(), req.getPayerPersonUuid(), req.getPersonUuids(), transaction);
         List<LedgerPerson> people = lockedPeople.people();
         LedgerPerson payer = lockedPeople.payer();
 
         Long payerPersonId = payer == null ? null : payer.getId();
-        String currencyCode = req.getCurrencyCode().trim().toUpperCase();
+        String currencyCode = updateCurrencyCode(ledger, transaction, req.getCurrencyCode());
+        String datePrecision = req.getDatePrecision() == null
+                ? TransactionDatePrecisions.normalize(transaction.getDatePrecision())
+                : TransactionDatePrecisions.normalize(req.getDatePrecision());
+        LocalDateTime happenedAt = updateHappenedAt(transaction, req.getHappenedAt(), datePrecision);
         String category = req.getCategory().trim();
         String note = normalize(req.getNote());
         LocalDateTime updatedAt = LocalDateTime.now();
@@ -250,7 +268,8 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
                 .set(LedgerTransaction::getCurrencyCode, currencyCode)
                 .set(LedgerTransaction::getCategory, category)
                 .set(LedgerTransaction::getNote, note)
-                .set(LedgerTransaction::getHappenedAt, req.getHappenedAt())
+                .set(LedgerTransaction::getDatePrecision, datePrecision)
+                .set(LedgerTransaction::getHappenedAt, happenedAt)
                 .set(LedgerTransaction::getLastModifiedByUserId, userId)
                 .set(LedgerTransaction::getDeletedAt, null)
                 .set(LedgerTransaction::getUpdatedAt, updatedAt)
@@ -260,7 +279,8 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
             requireEditPermission(member, latest, userId);
             throw transactionConflict(ledger, latest, req.getVersion(), lockedUsers);
         }
-        applyUpdate(transaction, req, payerPersonId, userId, currencyCode, category, note, updatedAt, nextVersion);
+        applyUpdate(transaction, req, payerPersonId, userId, currencyCode, category, note,
+                datePrecision, happenedAt, updatedAt, nextVersion);
 
         replacePeople(transaction.getId(), people);
         changeLogService.record(ledger.getId(), "transaction", transaction.getUuid(), "update", userId);
@@ -317,12 +337,16 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         com.simon.ledger.common.InputValues.amount(req.getAmount());
         Map<Long, UserAccount> lockedUsers = lockMutationUsers(transaction, userId);
         LockedPeople lockedPeople = lockRequestedPeople(
-                ledger.getId(), req.getType(), req.getPayerPersonUuid(), req.getPersonUuids());
+                ledger.getId(), req.getType(), req.getPayerPersonUuid(), req.getPersonUuids(), transaction);
         List<LedgerPerson> people = lockedPeople.people();
         LedgerPerson payer = lockedPeople.payer();
 
         Long payerPersonId = payer == null ? null : payer.getId();
-        String currencyCode = req.getCurrencyCode().trim().toUpperCase();
+        String currencyCode = updateCurrencyCode(ledger, transaction, req.getCurrencyCode());
+        String datePrecision = req.getDatePrecision() == null
+                ? TransactionDatePrecisions.normalize(transaction.getDatePrecision())
+                : TransactionDatePrecisions.normalize(req.getDatePrecision());
+        LocalDateTime happenedAt = updateHappenedAt(transaction, req.getHappenedAt(), datePrecision);
         String category = req.getCategory().trim();
         String note = normalize(req.getNote());
         LocalDateTime updatedAt = LocalDateTime.now();
@@ -339,7 +363,8 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
                     .set(LedgerTransaction::getCurrencyCode, currencyCode)
                     .set(LedgerTransaction::getCategory, category)
                     .set(LedgerTransaction::getNote, note)
-                    .set(LedgerTransaction::getHappenedAt, req.getHappenedAt())
+                    .set(LedgerTransaction::getDatePrecision, datePrecision)
+                    .set(LedgerTransaction::getHappenedAt, happenedAt)
                     .set(LedgerTransaction::getLastModifiedByUserId, userId)
                     .set(LedgerTransaction::getDeletedAt, null)
                     .set(LedgerTransaction::getUpdatedAt, updatedAt)
@@ -358,7 +383,8 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
             requireEditPermission(member, latest, userId);
             throw transactionConflict(ledger, latest, req.getVersion(), lockedUsers);
         }
-        applyUpdate(transaction, req, payerPersonId, userId, currencyCode, category, note, updatedAt, nextVersion);
+        applyUpdate(transaction, req, payerPersonId, userId, currencyCode, category, note,
+                datePrecision, happenedAt, updatedAt, nextVersion);
         transaction.setDeletedAt(null);
         replacePeople(transaction.getId(), people);
         changeLogService.record(ledger.getId(), "transaction", transaction.getUuid(), "update", userId);
@@ -474,7 +500,8 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
             Long ledgerId,
             Integer type,
             String payerPersonUuid,
-            List<String> personUuids
+            List<String> personUuids,
+            LedgerTransaction historicalSource
     ) {
         List<String> participantUuids = normalizedPersonUuids(personUuids);
         if (participantUuids.isEmpty()) {
@@ -488,26 +515,93 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
                         normalizedPayerUuid == null ? Stream.empty() : Stream.of(normalizedPayerUuid))
                 .distinct()
                 .toList();
-        List<LedgerPerson> lockedPeople = ledgerPersonMapper.selectList(Wrappers.<LedgerPerson>lambdaQuery()
+        LambdaQueryWrapper<LedgerPerson> query = Wrappers.<LedgerPerson>lambdaQuery()
                 .eq(LedgerPerson::getLedgerId, ledgerId)
-                .in(LedgerPerson::getUuid, lockedUuids)
-                .isNull(LedgerPerson::getDeletedAt)
+                .in(LedgerPerson::getUuid, lockedUuids);
+        if (historicalSource == null) {
+            query.isNull(LedgerPerson::getDeletedAt);
+        }
+        List<LedgerPerson> lockedPeople = ledgerPersonMapper.selectList(query
                 .orderByAsc(LedgerPerson::getId)
                 .last("FOR UPDATE"));
         Map<String, LedgerPerson> peopleByUuid = lockedPeople.stream()
                 .collect(Collectors.toMap(LedgerPerson::getUuid, Function.identity(), (a, b) -> a));
+        Set<Long> historicalIds = lockedPeople.stream().anyMatch(person -> person.getDeletedAt() != null)
+                ? historicalPersonIds(historicalSource)
+                : Set.of();
         List<LedgerPerson> participants = participantUuids.stream()
                 .map(peopleByUuid::get)
-                .filter(Objects::nonNull)
+                .filter(person -> person != null
+                        && (person.getDeletedAt() == null || historicalIds.contains(person.getId())))
                 .toList();
         if (participants.size() != participantUuids.size()) {
-            throw new BusinessException(ErrorCode.BAD_REQUEST, "参与人不存在或已删除");
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "参与人不存在，或已删除人员不在本交易中");
         }
         LedgerPerson payer = normalizedPayerUuid == null ? null : peopleByUuid.get(normalizedPayerUuid);
-        if (normalizedPayerUuid != null && payer == null) {
+        if (normalizedPayerUuid != null
+                && (payer == null || (payer.getDeletedAt() != null && !historicalIds.contains(payer.getId())))) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "参与人不存在");
         }
         return new LockedPeople(participants, payer);
+    }
+
+    private Set<Long> historicalPersonIds(LedgerTransaction transaction) {
+        Set<Long> ids = new LinkedHashSet<>();
+        ledgerTransactionPersonMapper.selectList(Wrappers.<LedgerTransactionPerson>lambdaQuery()
+                        .eq(LedgerTransactionPerson::getTransactionId, transaction.getId()))
+                .forEach(relation -> ids.add(relation.getPersonId()));
+        if (transaction.getPayerPersonId() != null) {
+            ids.add(transaction.getPayerPersonId());
+        }
+        return ids;
+    }
+
+    private String updateCurrencyCode(Ledger ledger, LedgerTransaction transaction, String requested) {
+        String normalizedRequest = requested == null ? "" : requested.trim().toUpperCase(java.util.Locale.ROOT);
+        String existing = transaction.getCurrencyCode() == null
+                ? ""
+                : transaction.getCurrencyCode().trim().toUpperCase(java.util.Locale.ROOT);
+        if (Objects.equals(normalizedRequest, existing)) {
+            // Preserve legacy rows that predate strict currency validation. Editing
+            // unrelated fields must not force a historical invalid code to change.
+            return transaction.getCurrencyCode();
+        }
+        String code = CurrencyRates.code(requested);
+        requireConfiguredCurrency(ledger, code);
+        return code;
+    }
+
+    private LocalDateTime updateHappenedAt(
+            LedgerTransaction transaction,
+            LocalDateTime requested,
+            String datePrecision
+    ) {
+        LocalDateTime happenedAt = TransactionDatePrecisions.happenedAt(requested, datePrecision);
+        String existingPrecision = TransactionDatePrecisions.normalize(transaction.getDatePrecision());
+        boolean changed = !Objects.equals(happenedAt, transaction.getHappenedAt())
+                || !Objects.equals(datePrecision, existingPrecision);
+        if (changed) {
+            requireNotFuture(happenedAt);
+        }
+        return happenedAt;
+    }
+
+    private void requireConfiguredCurrency(Ledger ledger, String currencyCode) {
+        // CNY is always the implicit reporting currency, even for legacy rows
+        // whose stored base-currency metadata is incomplete.
+        if ("CNY".equals(currencyCode)) {
+            return;
+        }
+        if (!CurrencyRates.effective(ledger).containsKey(currencyCode)) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST,
+                    "账本未配置 " + currencyCode + " 的汇率，请先在账本设置中补充");
+        }
+    }
+
+    private void requireNotFuture(LocalDateTime happenedAt) {
+        if (happenedAt.isAfter(LocalDateTime.now())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "发生时间不能晚于当前时间");
+        }
     }
 
     private List<String> normalizedPersonUuids(List<String> personUuids) {
@@ -641,6 +735,7 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         resp.setCurrencyCode(transaction.getCurrencyCode());
         resp.setCategory(transaction.getCategory());
         resp.setNote(transaction.getNote());
+        resp.setDatePrecision(TransactionDatePrecisions.normalize(transaction.getDatePrecision()));
         resp.setCreatedByUserUuid(userUuid(userMap, transaction.getCreatedByUserId()));
         resp.setCreatedByNickname(userNickname(userMap, transaction.getCreatedByUserId()));
         resp.setCreatedByAvatar(userAvatar(userMap, transaction.getCreatedByUserId()));
@@ -769,6 +864,8 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
             String currencyCode,
             String category,
             String note,
+            String datePrecision,
+            LocalDateTime happenedAt,
             LocalDateTime updatedAt,
             int nextVersion
     ) {
@@ -778,7 +875,8 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         transaction.setCurrencyCode(currencyCode);
         transaction.setCategory(category);
         transaction.setNote(note);
-        transaction.setHappenedAt(req.getHappenedAt());
+        transaction.setDatePrecision(datePrecision);
+        transaction.setHappenedAt(happenedAt);
         transaction.setLastModifiedByUserId(userId);
         transaction.setUpdatedAt(updatedAt);
         transaction.setVersion(nextVersion);

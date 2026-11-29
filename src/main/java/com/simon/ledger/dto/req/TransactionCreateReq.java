@@ -36,6 +36,9 @@ public class TransactionCreateReq {
     @Size(max = 512, message = "备注不能超过 512 个字符")
     private String note;
 
+    @Size(max = 8, message = "日期精度不能超过 8 个字符")
+    private String datePrecision;
+
     @NotNull(message = "发生时间不能为空")
     private LocalDateTime happenedAt;
 

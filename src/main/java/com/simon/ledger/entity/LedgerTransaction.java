@@ -33,6 +33,8 @@ public class LedgerTransaction {
 
     private String note;
 
+    private String datePrecision;
+
     private Long createdByUserId;
 
     private Long lastModifiedByUserId;
