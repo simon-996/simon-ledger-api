@@ -3,6 +3,7 @@ package com.simon.ledger.controller;
 import com.simon.ledger.dto.resp.AdminAccountDeletionPreviewResp;
 import com.simon.ledger.service.AdminService;
 import com.simon.ledger.service.impl.AdminAccountDeletionService;
+import com.simon.ledger.service.impl.AuthRateLimiter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -21,6 +22,7 @@ class AdminAccountDeletionPreviewContractTests {
 
     @Mock private AdminService adminService;
     @Mock private AdminAccountDeletionService deletionService;
+    @Mock private AuthRateLimiter authRateLimiter;
 
     @Test
     void exposesPreviewUnderExistingAdminRouteAndResultEnvelope() throws Exception {
@@ -48,7 +50,7 @@ class AdminAccountDeletionPreviewContractTests {
         joined.setDeleted(true);
         preview.getJoinedLedgers().add(joined);
         when(deletionService.preview("user-uuid")).thenReturn(preview);
-        MockMvc mvc = MockMvcBuilders.standaloneSetup(new AdminController(adminService, deletionService, null)).build();
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(new AdminController(adminService, deletionService, null, authRateLimiter)).build();
 
         mvc.perform(get("/api/admin/users/user-uuid/deletion-preview"))
                 .andExpect(status().isOk())

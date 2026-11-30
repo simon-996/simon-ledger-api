@@ -129,6 +129,9 @@ public class InviteServiceImpl extends ServiceImpl<LedgerInviteMapper, LedgerInv
         if (ledger == null || ledger.getDeletedAt() != null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "账本不存在");
         }
+        if (isUnusable(invite)) {
+            return toRestrictedResp(invite);
+        }
         return toResp(invite, ledger);
     }
 
@@ -534,6 +537,40 @@ public class InviteServiceImpl extends ServiceImpl<LedgerInviteMapper, LedgerInv
             throw new BusinessException(ErrorCode.BAD_REQUEST, "邀请码已过期");
         }
         return invite;
+    }
+
+    private boolean isUnusable(LedgerInvite invite) {
+        boolean disabled = invite.getDisabledAt() != null;
+        boolean expired = invite.getExpiresAt() == null
+                || !invite.getExpiresAt().isAfter(LocalDateTime.now());
+        Integer maxUses = invite.getMaxUses();
+        Integer usedCount = invite.getUsedCount();
+        boolean exhausted = maxUses != null
+                && usedCount != null
+                && usedCount >= maxUses;
+        return disabled || expired || exhausted;
+    }
+
+    /**
+     * Invalid invite previews must not disclose ledger names, members or rates
+     * to an unauthenticated caller.
+     */
+    private InviteResp toRestrictedResp(LedgerInvite invite) {
+        InviteResp resp = new InviteResp();
+        resp.setCode(invite.getCode());
+        resp.setLedgerUuid("");
+        resp.setLedgerName("");
+        resp.setLedgerBaseCurrencyCode("CNY");
+        resp.setLedgerMemberCount(0);
+        resp.setLedgerMembers(List.of());
+        resp.setRole("");
+        resp.setMaxUses(invite.getMaxUses());
+        resp.setUsedCount(invite.getUsedCount());
+        resp.setExpiresAt(invite.getExpiresAt());
+        resp.setExpired(invite.getExpiresAt() == null
+                || !invite.getExpiresAt().isAfter(LocalDateTime.now()));
+        resp.setDisabled(invite.getDisabledAt() != null);
+        return resp;
     }
 
     private InviteResp toResp(LedgerInvite invite, Ledger ledger) {

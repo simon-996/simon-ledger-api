@@ -14,7 +14,7 @@ class ReviewInputRegressionTests {
 
     @Test void serviceRejectsPhoneShapedEmailBeforeSavingAccount() {
         var users = org.mockito.Mockito.mock(com.simon.ledger.mapper.UserAccountMapper.class);
-        var service = new AuthServiceImpl(null,null,null,org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
+        var service = new AuthServiceImpl(null,null,null,null,org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
         org.springframework.test.util.ReflectionTestUtils.setField(service,"baseMapper",users);
         org.springframework.test.util.ReflectionTestUtils.setField(service,"entityClass",com.simon.ledger.entity.UserAccount.class);
         org.springframework.test.util.ReflectionTestUtils.setField(service,"mapperClass",com.simon.ledger.mapper.UserAccountMapper.class);
@@ -28,7 +28,7 @@ class ReviewInputRegressionTests {
 
     @Test void duplicateAccountRaceReturnsValidationErrorInsteadOfDatabaseError() {
         var users = org.mockito.Mockito.mock(com.simon.ledger.mapper.UserAccountMapper.class);
-        var service = new AuthServiceImpl(null,null,null,org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
+        var service = new AuthServiceImpl(null,null,null,null,org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
         org.springframework.test.util.ReflectionTestUtils.setField(service,"baseMapper",users);
         org.springframework.test.util.ReflectionTestUtils.setField(service,"entityClass",com.simon.ledger.entity.UserAccount.class);
         org.springframework.test.util.ReflectionTestUtils.setField(service,"mapperClass",com.simon.ledger.mapper.UserAccountMapper.class);

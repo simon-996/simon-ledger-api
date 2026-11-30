@@ -64,6 +64,7 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -116,6 +117,16 @@ class TransactionServiceConcurrencyTests {
                 ledgerMapper, memberMapper, personMapper, relationMapper, userMapper,
                 changeLogService, transactionManager);
         ReflectionTestUtils.setField(service, "baseMapper", transactionMapper);
+    }
+
+    @Test
+    void acceptsUtcPlusOneRealtimeButRejectsObviouslyFutureDates() {
+        assertDoesNotThrow(() -> service.requireNotFuture(LocalDateTime.now().plusHours(1)));
+        BusinessException error = assertThrows(
+                BusinessException.class,
+                () -> service.requireNotFuture(LocalDateTime.now().plusDays(2)));
+        assertEquals(ErrorCode.BAD_REQUEST, error.getErrorCode());
+        assertEquals("发生时间不能晚于当前时间", error.getMessage());
     }
 
     @Test

@@ -3,6 +3,7 @@ package com.simon.ledger.controller;
 import com.simon.ledger.service.AdminService;
 import com.simon.ledger.service.impl.AdminAccountDeletionExecutor;
 import com.simon.ledger.service.impl.AdminAccountDeletionService;
+import com.simon.ledger.service.impl.AuthRateLimiter;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
@@ -22,11 +23,12 @@ class AdminAccountDeletionContractTests {
     @Mock private AdminService adminService;
     @Mock private AdminAccountDeletionService previewService;
     @Mock private AdminAccountDeletionExecutor deletionExecutor;
+    @Mock private AuthRateLimiter authRateLimiter;
 
     @Test
     void requiresTypedUuidAndSuccessorSelections() throws Exception {
         MockMvc mvc = MockMvcBuilders.standaloneSetup(
-                new AdminController(adminService, previewService, deletionExecutor)).build();
+                new AdminController(adminService, previewService, deletionExecutor, authRateLimiter)).build();
 
         mvc.perform(delete("/api/admin/users/target")
                 .contentType("application/json")

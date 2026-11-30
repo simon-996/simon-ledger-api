@@ -11,6 +11,7 @@ public enum ErrorCode {
     FORBIDDEN(403001, "无权限"),
     NOT_FOUND(404001, "资源不存在"),
     CONFLICT(409001, "数据冲突"),
+    TOO_MANY_REQUESTS(429001, "请求过于频繁"),
     SYSTEM_ERROR(500001, "系统错误");
 
     private final int code;

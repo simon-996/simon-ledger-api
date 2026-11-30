@@ -16,8 +16,10 @@ import com.simon.ledger.dto.resp.PageResp;
 import com.simon.ledger.service.AdminService;
 import com.simon.ledger.service.impl.AdminAccountDeletionService;
 import com.simon.ledger.service.impl.AdminAccountDeletionExecutor;
+import com.simon.ledger.service.impl.AuthRateLimiter;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -39,10 +41,15 @@ public class AdminController {
     private final AdminService adminService;
     private final AdminAccountDeletionService accountDeletionService;
     private final AdminAccountDeletionExecutor accountDeletionExecutor;
+    private final AuthRateLimiter authRateLimiter;
 
     @Operation(summary = "后台登录")
     @PostMapping("/auth/login")
-    public Result<AdminLoginResp> login(@Valid @RequestBody AdminLoginReq req) {
+    public Result<AdminLoginResp> login(
+            @Valid @RequestBody AdminLoginReq req,
+            HttpServletRequest request
+    ) {
+        authRateLimiter.checkAdminLogin(request, req.getAccount());
         return Result.ok(adminService.login(req));
     }
 

@@ -92,11 +92,27 @@ public class RestExceptionHandler {
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Result<?>> exceptionHandler(Exception e) {
         String correlationId = UUID.randomUUID().toString();
-        log.error("system exception correlationId={}", correlationId);
+        log.error("system exception correlationId={} type={} stack={}",
+                correlationId, e.getClass().getName(), sanitizedStack(e));
         Result<?> result = Result.fail(ErrorCode.SYSTEM_ERROR, ErrorCode.SYSTEM_ERROR.getMessage(), null);
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                 .header("X-Correlation-Id", correlationId)
                 .body(result);
+    }
+
+    private String sanitizedStack(Throwable error) {
+        StringBuilder builder = new StringBuilder();
+        Throwable current = error;
+        while (current != null) {
+            if (!builder.isEmpty()) {
+                builder.append("\nCaused by: ").append(current.getClass().getName());
+            }
+            for (StackTraceElement frame : current.getStackTrace()) {
+                builder.append("\n\tat ").append(frame);
+            }
+            current = current.getCause();
+        }
+        return builder.toString();
     }
 
     private ResponseEntity<Result<?>> response(ErrorCode errorCode, String message, Object data) {
@@ -115,6 +131,7 @@ public class RestExceptionHandler {
             case FORBIDDEN -> HttpStatus.FORBIDDEN;
             case NOT_FOUND -> HttpStatus.NOT_FOUND;
             case CONFLICT -> HttpStatus.CONFLICT;
+            case TOO_MANY_REQUESTS -> HttpStatus.TOO_MANY_REQUESTS;
             case SYSTEM_ERROR -> HttpStatus.INTERNAL_SERVER_ERROR;
             case SUCCESS -> HttpStatus.INTERNAL_SERVER_ERROR;
         };

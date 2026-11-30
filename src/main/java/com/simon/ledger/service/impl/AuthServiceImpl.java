@@ -16,9 +16,11 @@ import com.simon.ledger.dto.resp.AuthUserResp;
 import com.simon.ledger.dto.resp.ConflictResp;
 import com.simon.ledger.dto.resp.ProfileConflictSnapshotResp;
 import com.simon.ledger.entity.Ledger;
+import com.simon.ledger.entity.LedgerMember;
 import com.simon.ledger.entity.LedgerPerson;
 import com.simon.ledger.entity.UserAccount;
 import com.simon.ledger.mapper.LedgerMapper;
+import com.simon.ledger.mapper.LedgerMemberMapper;
 import com.simon.ledger.mapper.LedgerPersonMapper;
 import com.simon.ledger.mapper.UserAccountMapper;
 import com.simon.ledger.service.AuthService;
@@ -41,21 +43,25 @@ public class AuthServiceImpl extends ServiceImpl<UserAccountMapper, UserAccount>
 
     private static final int STATUS_NORMAL = 1;
     private static final int STATUS_DISABLED = 2;
+    private static final int MEMBER_STATUS_ACTIVE = 1;
     private static final int PROFILE_LEDGER_LOCK_MAX_ATTEMPTS = 3;
 
     private final LedgerPersonMapper ledgerPersonMapper;
     private final LedgerMapper ledgerMapper;
+    private final LedgerMemberMapper ledgerMemberMapper;
     private final ChangeLogService changeLogService;
     private final TransactionTemplate profileUpdateTransactions;
 
     public AuthServiceImpl(
             LedgerPersonMapper ledgerPersonMapper,
             LedgerMapper ledgerMapper,
+            LedgerMemberMapper ledgerMemberMapper,
             ChangeLogService changeLogService,
             PlatformTransactionManager transactionManager
     ) {
         this.ledgerPersonMapper = ledgerPersonMapper;
         this.ledgerMapper = ledgerMapper;
+        this.ledgerMemberMapper = ledgerMemberMapper;
         this.changeLogService = changeLogService;
         this.profileUpdateTransactions = new TransactionTemplate(transactionManager);
         this.profileUpdateTransactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRED);
@@ -175,7 +181,7 @@ public class AuthServiceImpl extends ServiceImpl<UserAccountMapper, UserAccount>
             throw profileConflict(req.getVersion(), user);
         }
 
-        List<LedgerPerson> linkedPeople = lockCurrentLinkedPeople(userId);
+        List<LedgerPerson> linkedPeople = lockCurrentLinkedPeople(userId, linkedLedgerIds);
         requireStableLedgerNamespaces(linkedLedgerIds, linkedPeople);
 
         String nickname = req.getNickname().trim();
@@ -203,8 +209,8 @@ public class AuthServiceImpl extends ServiceImpl<UserAccountMapper, UserAccount>
         return toUserResp(user);
     }
 
-    private List<Long> discoverActiveLinkedLedgerIds(Long userId) {
-        return ledgerPersonMapper.selectObjs(Wrappers.<LedgerPerson>query()
+    List<Long> discoverActiveLinkedLedgerIds(Long userId) {
+        List<Long> linkedLedgerIds = ledgerPersonMapper.selectObjs(Wrappers.<LedgerPerson>query()
                         .select("DISTINCT ledger_id")
                         .eq("linked_user_id", userId)
                         .isNull("deleted_at")
@@ -214,6 +220,19 @@ public class AuthServiceImpl extends ServiceImpl<UserAccountMapper, UserAccount>
                 .map(value -> ((Number) value).longValue())
                 .distinct()
                 .sorted()
+                .toList();
+        Set<Long> activeMemberLedgerIds = ledgerMemberMapper.selectObjs(Wrappers.<LedgerMember>query()
+                        .select("DISTINCT ledger_id")
+                        .eq("user_id", userId)
+                        .eq("status", MEMBER_STATUS_ACTIVE)
+                        .isNull("deleted_at")
+                        .orderByAsc("ledger_id"))
+                .stream()
+                .filter(Objects::nonNull)
+                .map(value -> ((Number) value).longValue())
+                .collect(java.util.stream.Collectors.toSet());
+        return linkedLedgerIds.stream()
+                .filter(activeMemberLedgerIds::contains)
                 .toList();
     }
 
@@ -238,9 +257,13 @@ public class AuthServiceImpl extends ServiceImpl<UserAccountMapper, UserAccount>
         return user;
     }
 
-    private List<LedgerPerson> lockCurrentLinkedPeople(Long userId) {
+    private List<LedgerPerson> lockCurrentLinkedPeople(Long userId, List<Long> activeLedgerIds) {
+        if (activeLedgerIds.isEmpty()) {
+            return List.of();
+        }
         return ledgerPersonMapper.selectList(Wrappers.<LedgerPerson>lambdaQuery()
                 .eq(LedgerPerson::getLinkedUserId, userId)
+                .in(LedgerPerson::getLedgerId, activeLedgerIds)
                 .isNull(LedgerPerson::getDeletedAt)
                 .orderByAsc(LedgerPerson::getId)
                 .last("FOR UPDATE"));
