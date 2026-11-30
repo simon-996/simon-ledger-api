@@ -45,6 +45,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -62,6 +63,10 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
     private static final int TYPE_EXPENSE = 0;
     private static final int TYPE_INCOME = 1;
     private static final int MAX_CREATE_ATTEMPTS = 3;
+    // Old clients send a zoneless local timestamp. Accept the widest legal
+    // travel timezone (UTC+14) so Tokyo/Sydney/Kiritimati entries are not
+    // rejected as "future", while still blocking obviously wrong dates.
+    private static final ZoneId MAX_CLIENT_ZONE = ZoneId.of("Pacific/Kiritimati");
 
     private final LedgerMapper ledgerMapper;
     private final LedgerMemberMapper ledgerMemberMapper;
@@ -598,8 +603,8 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         }
     }
 
-    private void requireNotFuture(LocalDateTime happenedAt) {
-        if (happenedAt.isAfter(LocalDateTime.now())) {
+    void requireNotFuture(LocalDateTime happenedAt) {
+        if (happenedAt.isAfter(LocalDateTime.now(MAX_CLIENT_ZONE))) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "发生时间不能晚于当前时间");
         }
     }

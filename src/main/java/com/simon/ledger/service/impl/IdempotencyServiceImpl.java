@@ -10,7 +10,9 @@ import com.simon.ledger.entity.IdempotencyRecord;
 import com.simon.ledger.mapper.IdempotencyRecordMapper;
 import com.simon.ledger.service.IdempotencyService;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Isolation;
@@ -20,6 +22,7 @@ import java.time.LocalDateTime;
 import java.util.function.Supplier;
 
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class IdempotencyServiceImpl implements IdempotencyService {
 
@@ -30,6 +33,16 @@ public class IdempotencyServiceImpl implements IdempotencyService {
 
     private final IdempotencyRecordMapper idempotencyRecordMapper;
     private final ObjectMapper objectMapper;
+
+    @Scheduled(cron = "${ledger.idempotency.cleanup-cron:0 30 3 * * *}")
+    public void cleanupExpired() {
+        int removed = idempotencyRecordMapper.delete(
+                Wrappers.<IdempotencyRecord>lambdaQuery()
+                        .lt(IdempotencyRecord::getExpiresAt, LocalDateTime.now()));
+        if (removed > 0) {
+            log.info("idempotency cleanup removed={}", removed);
+        }
+    }
 
     @Override
     @Transactional(rollbackFor = Exception.class, isolation = Isolation.READ_COMMITTED)

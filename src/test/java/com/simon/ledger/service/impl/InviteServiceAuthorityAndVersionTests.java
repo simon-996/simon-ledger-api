@@ -78,6 +78,50 @@ class InviteServiceAuthorityAndVersionTests {
     }
 
     @Test
+    void expiredInvitePreviewMasksLedgerNameMembersAndRates() {
+        LedgerInvite expired = invite(LedgerRoles.VIEWER, 9L);
+        expired.setExpiresAt(LocalDateTime.now().minusMinutes(1));
+        when(inviteMapper.selectOne(any())).thenReturn(expired);
+        when(ledgerMapper.selectById(any())).thenReturn(ledger());
+
+        InviteResp response = service.getByCode("INVITE01");
+
+        assertTrue(response.isExpired());
+        assertEquals("", response.getLedgerUuid());
+        assertEquals("", response.getLedgerName());
+        assertEquals(0, response.getLedgerMemberCount());
+        assertTrue(response.getLedgerMembers().isEmpty());
+        assertNull(response.getLedgerCurrencyRatesToCny());
+        assertNull(response.getLedgerExchangeRateToCny());
+        verify(memberMapper, never()).selectList(any());
+    }
+
+    @Test
+    void disabledAndExhaustedInvitePreviewsAreAlsoRestricted() {
+        LedgerInvite disabled = invite(LedgerRoles.VIEWER, 9L);
+        disabled.setDisabledAt(LocalDateTime.now());
+        when(inviteMapper.selectOne(any())).thenReturn(disabled);
+        when(ledgerMapper.selectById(any())).thenReturn(ledger());
+        InviteResp disabledResponse = service.getByCode("INVITE01");
+        assertTrue(disabledResponse.isDisabled());
+        assertEquals("", disabledResponse.getLedgerName());
+        assertTrue(disabledResponse.getLedgerMembers().isEmpty());
+
+        LedgerInvite exhausted = invite(LedgerRoles.VIEWER, 9L);
+        exhausted.setMaxUses(1);
+        exhausted.setUsedCount(1);
+        when(inviteMapper.selectOne(any())).thenReturn(exhausted);
+        when(ledgerMapper.selectById(any())).thenReturn(ledger());
+        InviteResp exhaustedResponse = service.getByCode("INVITE01");
+        assertFalse(exhaustedResponse.isExpired());
+        assertFalse(exhaustedResponse.isDisabled());
+        assertEquals("", exhaustedResponse.getLedgerName());
+        assertTrue(exhaustedResponse.getLedgerMembers().isEmpty());
+        verify(memberMapper, never()).selectList(any());
+    }
+
+
+    @Test
     void legacyCnyInviteAndJoinedLedgerUseUnitCompatibilityAliases() {
         Ledger legacy = ledger(); legacy.setExchangeRateToCny(new java.math.BigDecimal("7.2"));
         LedgerInvite invite = invite(LedgerRoles.VIEWER,9L);

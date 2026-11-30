@@ -13,9 +13,11 @@ import com.simon.ledger.dto.req.AuthProfileUpdateReq;
 import com.simon.ledger.dto.resp.AuthUserResp;
 import com.simon.ledger.dto.resp.ConflictResp;
 import com.simon.ledger.entity.Ledger;
+import com.simon.ledger.entity.LedgerMember;
 import com.simon.ledger.entity.LedgerPerson;
 import com.simon.ledger.entity.UserAccount;
 import com.simon.ledger.mapper.LedgerMapper;
+import com.simon.ledger.mapper.LedgerMemberMapper;
 import com.simon.ledger.mapper.LedgerPersonMapper;
 import com.simon.ledger.mapper.UserAccountMapper;
 import com.simon.ledger.service.ChangeLogService;
@@ -65,6 +67,8 @@ class AuthServiceConcurrencyTests {
     @Mock
     private LedgerMapper ledgerMapper;
     @Mock
+    private LedgerMemberMapper ledgerMemberMapper;
+    @Mock
     private ChangeLogService changeLogService;
     @Mock
     private PlatformTransactionManager transactionManager;
@@ -77,9 +81,10 @@ class AuthServiceConcurrencyTests {
     void setUp() {
         initializeLambdaMetadata(UserAccount.class);
         initializeLambdaMetadata(Ledger.class);
+        initializeLambdaMetadata(LedgerMember.class);
         initializeLambdaMetadata(LedgerPerson.class);
         lenient().when(transactionManager.getTransaction(any())).thenReturn(transactionStatus);
-        service = new AuthServiceImpl(ledgerPersonMapper, ledgerMapper, changeLogService, transactionManager);
+        service = new AuthServiceImpl(ledgerPersonMapper, ledgerMapper, ledgerMemberMapper, changeLogService, transactionManager);
         ReflectionTestUtils.setField(service, "baseMapper", userAccountMapper);
     }
 
@@ -90,10 +95,19 @@ class AuthServiceConcurrencyTests {
     }
 
     @Test
+    void ignoresLinkedPeopleInLedgersWhereUserIsNoLongerAnActiveMember() {
+        when(ledgerPersonMapper.selectObjs(any())).thenReturn(List.of(11L, 22L));
+        when(ledgerMemberMapper.selectObjs(any())).thenReturn(List.of(22L));
+
+        assertEquals(List.of(22L), service.discoverActiveLinkedLedgerIds(7L));
+    }
+
+    @Test
     void matchingVersionUpdatesProfileAtomicallyAndReturnsIncrementedVersion() {
         UserAccount user = user(2);
         LedgerPerson person = person();
         when(ledgerPersonMapper.selectObjs(any())).thenReturn(List.of(11L));
+        when(ledgerMemberMapper.selectObjs(any())).thenReturn(List.of(11L));
         when(ledgerMapper.selectList(any())).thenReturn(List.of(ledger(11L)));
         when(userAccountMapper.selectOne(any())).thenReturn(user);
         when(userAccountMapper.update(isNull(), any())).thenReturn(1);
@@ -120,6 +134,7 @@ class AuthServiceConcurrencyTests {
         LedgerPerson first = person(8L, "person-first", 11L);
         LedgerPerson second = person(9L, "person-second", 22L);
         when(ledgerPersonMapper.selectObjs(any())).thenReturn(List.of(22L, 11L, 22L));
+        when(ledgerMemberMapper.selectObjs(any())).thenReturn(List.of(11L, 22L));
         when(ledgerMapper.selectList(any())).thenReturn(List.of(ledger(11L), ledger(22L)));
         when(userAccountMapper.selectOne(any())).thenReturn(user);
         when(userAccountMapper.update(isNull(), any())).thenReturn(1);
@@ -163,6 +178,8 @@ class AuthServiceConcurrencyTests {
         LedgerPerson newlyLinked = person(9L, "person-new", 22L);
         when(ledgerPersonMapper.selectObjs(any()))
                 .thenReturn(List.of(11L), List.of(22L, 11L));
+        when(ledgerMemberMapper.selectObjs(any()))
+                .thenReturn(List.of(11L), List.of(11L, 22L));
         when(ledgerMapper.selectList(any()))
                 .thenReturn(List.of(ledger(11L)), List.of(ledger(11L), ledger(22L)));
         when(userAccountMapper.selectOne(any())).thenReturn(firstRead, retryRead);
@@ -201,6 +218,7 @@ class AuthServiceConcurrencyTests {
         LedgerPerson known = person(8L, "person-known", 11L);
         LedgerPerson drifted = person(9L, "person-drifted", 22L);
         when(ledgerPersonMapper.selectObjs(any())).thenReturn(List.of(11L));
+        when(ledgerMemberMapper.selectObjs(any())).thenReturn(List.of(11L));
         when(ledgerMapper.selectList(any())).thenReturn(List.of(ledger(11L)));
         when(userAccountMapper.selectOne(any())).thenReturn(user(2));
         when(ledgerPersonMapper.selectList(any())).thenReturn(List.of(known, drifted));
@@ -225,9 +243,9 @@ class AuthServiceConcurrencyTests {
         // A Person mutation that has not linked yet may already hold its ledger lock. Because this
         // profile wins the user lock, it linearizes first; that Person mutation links after commit.
         when(ledgerPersonMapper.selectObjs(any())).thenReturn(List.of());
+        when(ledgerMemberMapper.selectObjs(any())).thenReturn(List.of());
         when(userAccountMapper.selectOne(any())).thenReturn(user);
         when(userAccountMapper.update(isNull(), any())).thenReturn(1);
-        when(ledgerPersonMapper.selectList(any())).thenReturn(List.of());
 
         AuthUserResp response = withLoggedInUser(() -> service.updateProfile(request(2)));
 
@@ -236,9 +254,7 @@ class AuthServiceConcurrencyTests {
         ArgumentCaptor<Wrapper<UserAccount>> userLock = wrapperCaptor();
         verify(userAccountMapper).selectOne(userLock.capture());
         assertCurrentUserLock(userLock.getValue());
-        ArgumentCaptor<Wrapper<LedgerPerson>> peopleLock = personWrapperCaptor();
-        verify(ledgerPersonMapper).selectList(peopleLock.capture());
-        assertCurrentPeopleLock(peopleLock.getValue());
+        verify(ledgerPersonMapper, never()).selectList(any());
         verify(changeLogService, never()).record(any(), any(), any(), any(), any());
     }
 
@@ -300,6 +316,7 @@ class AuthServiceConcurrencyTests {
     @Test
     void conditionalPersonSyncAffectedZeroIsNotLogged() {
         when(ledgerPersonMapper.selectObjs(any())).thenReturn(List.of(11L));
+        when(ledgerMemberMapper.selectObjs(any())).thenReturn(List.of(11L));
         when(ledgerMapper.selectList(any())).thenReturn(List.of(ledger(11L)));
         when(userAccountMapper.selectOne(any())).thenReturn(user(2));
         when(userAccountMapper.update(isNull(), any())).thenReturn(1);
@@ -322,6 +339,7 @@ class AuthServiceConcurrencyTests {
     @Test
     void unlinkCommittedWhileProfileWaitsOnLedgerIsSeenByCurrentPeopleRead() {
         when(ledgerPersonMapper.selectObjs(any())).thenReturn(List.of(11L));
+        when(ledgerMemberMapper.selectObjs(any())).thenReturn(List.of(11L));
         when(ledgerMapper.selectList(any())).thenReturn(List.of(ledger(11L)));
         when(userAccountMapper.selectOne(any())).thenReturn(user(2));
         when(userAccountMapper.update(isNull(), any())).thenReturn(1);
