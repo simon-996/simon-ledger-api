@@ -10,6 +10,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.simon.ledger.common.CurrencyRates;
 import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.LedgerRoles;
+import com.simon.ledger.common.SettlementRules;
 import com.simon.ledger.common.TransactionDatePrecisions;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.common.exception.VersionConflictException;
@@ -201,7 +202,9 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         transaction.setPayerPersonId(payer == null ? null : payer.getId());
         transaction.setAmount(req.getAmount());
         transaction.setCurrencyCode(currencyCode);
-        transaction.setCategory(req.getCategory().trim());
+        transaction.setCategory(Objects.equals(SettlementRules.TYPE_SETTLEMENT, req.getType())
+                ? SettlementRules.CATEGORY
+                : req.getCategory().trim());
         transaction.setNote(normalize(req.getNote()));
         transaction.setDatePrecision(datePrecision);
         transaction.setCreatedByUserId(userId);
@@ -259,7 +262,9 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
                 ? TransactionDatePrecisions.normalize(transaction.getDatePrecision())
                 : TransactionDatePrecisions.normalize(req.getDatePrecision());
         LocalDateTime happenedAt = updateHappenedAt(transaction, req.getHappenedAt(), datePrecision);
-        String category = req.getCategory().trim();
+        String category = Objects.equals(SettlementRules.TYPE_SETTLEMENT, req.getType())
+                ? SettlementRules.CATEGORY
+                : req.getCategory().trim();
         String note = normalize(req.getNote());
         LocalDateTime updatedAt = LocalDateTime.now();
         int nextVersion = req.getVersion() + 1;
@@ -352,7 +357,9 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
                 ? TransactionDatePrecisions.normalize(transaction.getDatePrecision())
                 : TransactionDatePrecisions.normalize(req.getDatePrecision());
         LocalDateTime happenedAt = updateHappenedAt(transaction, req.getHappenedAt(), datePrecision);
-        String category = req.getCategory().trim();
+        String category = Objects.equals(SettlementRules.TYPE_SETTLEMENT, req.getType())
+                ? SettlementRules.CATEGORY
+                : req.getCategory().trim();
         String note = normalize(req.getNote());
         LocalDateTime updatedAt = LocalDateTime.now();
         int nextVersion = req.getVersion() + 1;
@@ -512,7 +519,10 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         if (participantUuids.isEmpty()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "参与人不能为空");
         }
-        String normalizedPayerUuid = Objects.equals(TYPE_EXPENSE, type) && StringUtils.hasText(payerPersonUuid)
+        SettlementRules.validate(type, payerPersonUuid, participantUuids);
+        String normalizedPayerUuid =
+                (Objects.equals(TYPE_EXPENSE, type) || Objects.equals(SettlementRules.TYPE_SETTLEMENT, type))
+                        && StringUtils.hasText(payerPersonUuid)
                 ? payerPersonUuid.trim()
                 : null;
         List<String> lockedUuids = Stream.concat(
@@ -914,7 +924,8 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
     }
 
     private void validateType(Integer type) {
-        if (!Objects.equals(TYPE_EXPENSE, type) && !Objects.equals(TYPE_INCOME, type)) {
+        if (!Objects.equals(TYPE_EXPENSE, type) && !Objects.equals(TYPE_INCOME, type)
+                && !Objects.equals(SettlementRules.TYPE_SETTLEMENT, type)) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "流水类型不正确");
         }
     }

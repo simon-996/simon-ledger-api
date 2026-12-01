@@ -19,5 +19,7 @@ public class PeopleBalanceResp {
 
     private BigDecimal income;
 
+    private BigDecimal settlement;
+
     private BigDecimal balance;
 }

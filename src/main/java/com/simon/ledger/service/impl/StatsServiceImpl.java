@@ -39,6 +39,7 @@ public class StatsServiceImpl implements StatsService {
     private static final int MEMBER_STATUS_ACTIVE = 1;
     private static final int TYPE_EXPENSE = 0;
     private static final int TYPE_INCOME = 1;
+    private static final int TYPE_SETTLEMENT = 2;
     private static final BigDecimal ZERO = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
 
     private final LedgerMapper ledgerMapper;
@@ -70,6 +71,8 @@ public class StatsServiceImpl implements StatsService {
         Long userId = StpUtil.getLoginIdAsLong();
         Ledger ledger = requireLedgerAndMember(ledgerUuid, userId);
         Map<CategoryKey, List<LedgerTransaction>> groups = transactions(ledger.getId()).stream()
+                .filter(transaction -> Objects.equals(transaction.getType(), TYPE_EXPENSE)
+                        || Objects.equals(transaction.getType(), TYPE_INCOME))
                 .collect(Collectors.groupingBy(
                         transaction -> new CategoryKey(transaction.getCategory(), transaction.getType()),
                         LinkedHashMap::new,
@@ -115,6 +118,18 @@ public class StatsServiceImpl implements StatsService {
             for (int i = 0; i < personIds.size(); i++) {
                 shares.put(personIds.get(i), new BigDecimal(cents[0].add(i < cents[1].intValueExact() ? java.math.BigInteger.ONE : java.math.BigInteger.ZERO), 2));
             }
+            if (Objects.equals(transaction.getType(), TYPE_SETTLEMENT)) {
+                if (transaction.getPayerPersonId() == null) {
+                    continue;
+                }
+                MutableBalance payer = balanceMap.computeIfAbsent(
+                        transaction.getPayerPersonId(), ignored -> new MutableBalance());
+                payer.settlement = payer.settlement.add(amount);
+                MutableBalance recipient = balanceMap.computeIfAbsent(
+                        personIds.get(0), ignored -> new MutableBalance());
+                recipient.settlement = recipient.settlement.subtract(amount);
+                continue;
+            }
             if (Objects.equals(transaction.getType(), TYPE_EXPENSE) && transaction.getPayerPersonId() != null) {
                 MutableBalance payerBalance = balanceMap.computeIfAbsent(transaction.getPayerPersonId(), ignored -> new MutableBalance());
                 payerBalance.income = payerBalance.income.add(amount);
@@ -144,7 +159,8 @@ public class StatsServiceImpl implements StatsService {
                     resp.setAvatar(person.getAvatar());
                     resp.setExpense(scale(balance.expense));
                     resp.setIncome(scale(balance.income));
-                    resp.setBalance(scale(balance.income.subtract(balance.expense)));
+                    resp.setSettlement(scale(balance.settlement));
+                    resp.setBalance(scale(balance.income.subtract(balance.expense).add(balance.settlement)));
                     return resp;
                 })
                 .sorted(Comparator.comparing(PeopleBalanceResp::getBalance).reversed())
@@ -234,5 +250,6 @@ public class StatsServiceImpl implements StatsService {
     private static class MutableBalance {
         private BigDecimal expense = BigDecimal.ZERO;
         private BigDecimal income = BigDecimal.ZERO;
+        private BigDecimal settlement = BigDecimal.ZERO;
     }
 }
