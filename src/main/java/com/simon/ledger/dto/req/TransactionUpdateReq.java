@@ -25,6 +25,11 @@ public class TransactionUpdateReq {
 
     private String payerPersonUuid;
 
+    @Size(max = 16, message = "分摊模式不能超过 16 个字符")
+    private String splitMode;
+
+    private List<TransactionPersonShareReq> personShares;
+
     @NotNull(message = "金额不能为空")
     @DecimalMin(value = "0.01", message = "金额必须大于 0")
     @Digits(integer = 16, fraction = 2, message = "金额最多 16 位整数和 2 位小数")

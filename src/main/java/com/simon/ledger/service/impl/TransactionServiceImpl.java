@@ -11,6 +11,7 @@ import com.simon.ledger.common.CurrencyRates;
 import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.LedgerRoles;
 import com.simon.ledger.common.SettlementRules;
+import com.simon.ledger.common.SplitRules;
 import com.simon.ledger.common.TransactionDatePrecisions;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.common.exception.VersionConflictException;
@@ -21,6 +22,7 @@ import com.simon.ledger.dto.req.VersionDeleteReq;
 import com.simon.ledger.dto.resp.ConflictResp;
 import com.simon.ledger.dto.resp.PageResp;
 import com.simon.ledger.dto.resp.TransactionResp;
+import com.simon.ledger.dto.resp.TransactionShareResp;
 import com.simon.ledger.dto.resp.VersionMutationResp;
 import com.simon.ledger.entity.Ledger;
 import com.simon.ledger.entity.LedgerMember;
@@ -194,12 +196,16 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
                 ledger.getId(), req.getType(), req.getPayerPersonUuid(), req.getPersonUuids(), null);
         List<LedgerPerson> people = lockedPeople.people();
         LedgerPerson payer = lockedPeople.payer();
+        SplitRules.SplitPlan splitPlan = SplitRules.resolve(
+                req.getType(), req.getSplitMode(), req.getAmount(),
+                people.stream().map(LedgerPerson::getUuid).toList(), req.getPersonShares());
 
         LedgerTransaction transaction = new LedgerTransaction();
         transaction.setUuid(IdUtil.fastSimpleUUID());
         transaction.setLedgerId(ledger.getId());
         transaction.setType(req.getType());
         transaction.setPayerPersonId(payer == null ? null : payer.getId());
+        transaction.setSplitMode(splitPlan.mode());
         transaction.setAmount(req.getAmount());
         transaction.setCurrencyCode(currencyCode);
         transaction.setCategory(Objects.equals(SettlementRules.TYPE_SETTLEMENT, req.getType())
@@ -223,7 +229,7 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
             throw duplicate;
         }
 
-        replacePeople(transaction.getId(), people);
+        replacePeople(transaction.getId(), people, splitPlan);
         changeLogService.record(ledger.getId(), "transaction", transaction.getUuid(), "create", userId);
         return toResp(ledger, transaction, people, lockedUsers, payerPersonUuidMap(payer));
     }
@@ -268,12 +274,16 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         String note = normalize(req.getNote());
         LocalDateTime updatedAt = LocalDateTime.now();
         int nextVersion = req.getVersion() + 1;
+        SplitRules.SplitPlan splitPlan = SplitRules.resolve(
+                req.getType(), req.getSplitMode(), req.getAmount(),
+                people.stream().map(LedgerPerson::getUuid).toList(), req.getPersonShares());
         int affected = baseMapper.update(null, Wrappers.<LedgerTransaction>lambdaUpdate()
                 .eq(LedgerTransaction::getId, transaction.getId())
                 .eq(LedgerTransaction::getVersion, req.getVersion())
                 .isNull(LedgerTransaction::getDeletedAt)
                 .set(LedgerTransaction::getType, req.getType())
                 .set(LedgerTransaction::getPayerPersonId, payerPersonId)
+                .set(LedgerTransaction::getSplitMode, splitPlan.mode())
                 .set(LedgerTransaction::getAmount, req.getAmount())
                 .set(LedgerTransaction::getCurrencyCode, currencyCode)
                 .set(LedgerTransaction::getCategory, category)
@@ -290,9 +300,9 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
             throw transactionConflict(ledger, latest, req.getVersion(), lockedUsers);
         }
         applyUpdate(transaction, req, payerPersonId, userId, currencyCode, category, note,
-                datePrecision, happenedAt, updatedAt, nextVersion);
+                datePrecision, happenedAt, updatedAt, nextVersion, splitPlan.mode());
 
-        replacePeople(transaction.getId(), people);
+        replacePeople(transaction.getId(), people, splitPlan);
         changeLogService.record(ledger.getId(), "transaction", transaction.getUuid(), "update", userId);
         return toResp(ledger, transaction, people, lockedUsers, payerPersonUuidMap(payer));
     }
@@ -363,6 +373,9 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         String note = normalize(req.getNote());
         LocalDateTime updatedAt = LocalDateTime.now();
         int nextVersion = req.getVersion() + 1;
+        SplitRules.SplitPlan splitPlan = SplitRules.resolve(
+                req.getType(), req.getSplitMode(), req.getAmount(),
+                people.stream().map(LedgerPerson::getUuid).toList(), req.getPersonShares());
         int affected;
         try {
             affected = baseMapper.update(null, Wrappers.<LedgerTransaction>lambdaUpdate()
@@ -371,6 +384,7 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
                     .isNotNull(LedgerTransaction::getDeletedAt)
                     .set(LedgerTransaction::getType, req.getType())
                     .set(LedgerTransaction::getPayerPersonId, payerPersonId)
+                    .set(LedgerTransaction::getSplitMode, splitPlan.mode())
                     .set(LedgerTransaction::getAmount, req.getAmount())
                     .set(LedgerTransaction::getCurrencyCode, currencyCode)
                     .set(LedgerTransaction::getCategory, category)
@@ -396,9 +410,9 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
             throw transactionConflict(ledger, latest, req.getVersion(), lockedUsers);
         }
         applyUpdate(transaction, req, payerPersonId, userId, currencyCode, category, note,
-                datePrecision, happenedAt, updatedAt, nextVersion);
+                datePrecision, happenedAt, updatedAt, nextVersion, splitPlan.mode());
         transaction.setDeletedAt(null);
-        replacePeople(transaction.getId(), people);
+        replacePeople(transaction.getId(), people, splitPlan);
         changeLogService.record(ledger.getId(), "transaction", transaction.getUuid(), "update", userId);
         return toResp(ledger, transaction, people, lockedUsers, payerPersonUuidMap(payer));
     }
@@ -627,7 +641,11 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
                 .toList();
     }
 
-    private void replacePeople(Long transactionId, List<LedgerPerson> people) {
+    private void replacePeople(
+            Long transactionId,
+            List<LedgerPerson> people,
+            SplitRules.SplitPlan splitPlan
+    ) {
         ledgerTransactionPersonMapper.delete(Wrappers.<LedgerTransactionPerson>lambdaQuery()
                 .eq(LedgerTransactionPerson::getTransactionId, transactionId));
         LocalDateTime now = LocalDateTime.now();
@@ -635,6 +653,11 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
             LedgerTransactionPerson relation = new LedgerTransactionPerson();
             relation.setTransactionId(transactionId);
             relation.setPersonId(person.getId());
+            SplitRules.Share share = splitPlan.shares().get(person.getUuid());
+            if (share != null) {
+                relation.setShareAmount(share.amount());
+                relation.setShareRatio(share.ratio());
+            }
             relation.setCreatedAt(now);
             ledgerTransactionPersonMapper.insert(relation);
         }
@@ -746,6 +769,7 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         resp.setLedgerUuid(ledger.getUuid());
         resp.setType(transaction.getType());
         resp.setPayerPersonUuid(payerPersonUuid(transaction, payerPersonUuidMap));
+        resp.setSplitMode(transaction.getSplitMode() == null ? SplitRules.EQUAL : transaction.getSplitMode());
         resp.setAmount(transaction.getAmount());
         resp.setCurrencyCode(transaction.getCurrencyCode());
         resp.setCategory(transaction.getCategory());
@@ -764,6 +788,22 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
         resp.setCreatedAt(transaction.getCreatedAt());
         resp.setUpdatedAt(transaction.getUpdatedAt());
         resp.setPersonUuids(people.stream().map(LedgerPerson::getUuid).toList());
+        List<LedgerTransactionPerson> relations = ledgerTransactionPersonMapper.selectList(
+                Wrappers.<LedgerTransactionPerson>lambdaQuery()
+                        .eq(LedgerTransactionPerson::getTransactionId, transaction.getId()));
+        Map<Long, LedgerTransactionPerson> relationByPersonId = relations.stream()
+                .collect(Collectors.toMap(
+                        LedgerTransactionPerson::getPersonId,
+                        Function.identity(),
+                        (left, right) -> left));
+        resp.setPersonShares(people.stream().map(person -> {
+            LedgerTransactionPerson relation = relationByPersonId.get(person.getId());
+            TransactionShareResp share = new TransactionShareResp();
+            share.setPersonUuid(person.getUuid());
+            share.setShareAmount(relation == null ? null : relation.getShareAmount());
+            share.setShareRatio(relation == null ? null : relation.getShareRatio());
+            return share;
+        }).toList());
         return resp;
     }
 
@@ -882,10 +922,12 @@ public class TransactionServiceImpl extends ServiceImpl<LedgerTransactionMapper,
             String datePrecision,
             LocalDateTime happenedAt,
             LocalDateTime updatedAt,
-            int nextVersion
+            int nextVersion,
+            String splitMode
     ) {
         transaction.setType(req.getType());
         transaction.setPayerPersonId(payerPersonId);
+        transaction.setSplitMode(splitMode);
         transaction.setAmount(req.getAmount());
         transaction.setCurrencyCode(currencyCode);
         transaction.setCategory(category);

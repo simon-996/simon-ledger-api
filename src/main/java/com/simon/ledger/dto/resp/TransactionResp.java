@@ -17,6 +17,10 @@ public class TransactionResp {
 
     private String payerPersonUuid;
 
+    private String splitMode;
+
+    private List<TransactionShareResp> personShares;
+
     private BigDecimal amount;
 
     private String currencyCode;

@@ -76,6 +76,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -881,18 +882,24 @@ class TransactionServiceConcurrencyTests {
         assertEquals("transaction-uuid", snapshot.getUuid());
         assertEquals("ledger-uuid", snapshot.getLedgerUuid());
         assertEquals(remote, snapshot.getVersion());
-        assertEquals(Set.of("uuid", "ledgerUuid", "type", "payerPersonUuid", "amount", "currencyCode",
+        assertEquals(Set.of("uuid", "ledgerUuid", "type", "splitMode", "payerPersonUuid", "amount", "currencyCode",
                         "category", "note", "datePrecision", "createdByUserUuid", "createdByNickname", "createdByAvatar",
                         "lastModifiedByUserUuid", "lastModifiedByNickname", "lastModifiedByAvatar",
-                        "clientOperationId", "version", "happenedAt", "createdAt", "updatedAt", "personUuids"),
+                        "clientOperationId", "version", "happenedAt", "createdAt", "updatedAt", "personUuids",
+                        "personShares"),
                 Arrays.stream(TransactionResp.class.getDeclaredFields())
                         .map(java.lang.reflect.Field::getName).collect(Collectors.toSet()));
     }
 
     private void assertCurrentSnapshotReadsLocked() {
         ArgumentCaptor<Wrapper<LedgerTransactionPerson>> relationRead = relationWrapperCaptor();
-        verify(relationMapper).selectList(relationRead.capture());
-        assertOrderedForUpdate((AbstractWrapper<?, ?, ?>) relationRead.getValue());
+        verify(relationMapper, atLeastOnce()).selectList(relationRead.capture());
+        AbstractWrapper<?, ?, ?> lockedRelations = relationRead.getAllValues().stream()
+                .map(value -> (AbstractWrapper<?, ?, ?>) value)
+                .filter(value -> value.getSqlSegment().contains("FOR UPDATE"))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("missing locked relation read"));
+        assertOrderedForUpdate(lockedRelations);
         ArgumentCaptor<Wrapper<LedgerPerson>> personReads = personWrapperCaptor();
         verify(personMapper, atLeast(1)).selectList(personReads.capture());
         List<Wrapper<LedgerPerson>> reads = personReads.getAllValues();

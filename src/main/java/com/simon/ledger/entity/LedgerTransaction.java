@@ -25,6 +25,8 @@ public class LedgerTransaction {
 
     private Long payerPersonId;
 
+    private String splitMode = "EQUAL";
+
     private BigDecimal amount;
 
     private String currencyCode;
