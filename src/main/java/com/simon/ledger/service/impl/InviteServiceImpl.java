@@ -11,7 +11,9 @@ import com.simon.ledger.common.LedgerRoles;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.common.exception.VersionConflictException;
 import com.simon.ledger.dto.req.InviteCreateReq;
+import com.simon.ledger.dto.req.InviteJoinReq;
 import com.simon.ledger.dto.req.InviteRegenerateReq;
+import com.simon.ledger.dto.resp.InviteClaimablePersonResp;
 import com.simon.ledger.dto.resp.ConflictResp;
 import com.simon.ledger.dto.resp.InviteMemberSummaryResp;
 import com.simon.ledger.dto.resp.InviteJoinResp;
@@ -123,6 +125,36 @@ public class InviteServiceImpl extends ServiceImpl<LedgerInviteMapper, LedgerInv
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void revoke(String ledgerUuid, String inviteUuid) {
+        Long userId = StpUtil.getLoginIdAsLong();
+        Ledger ledger = requireActiveLedgerForMutation(ledgerUuid);
+        LedgerMember operator = requireActiveMemberForUpdate(ledger.getId(), userId);
+        if (!LedgerRoles.canManageLedger(operator.getRole())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        LedgerInvite invite = baseMapper.selectOne(Wrappers.<LedgerInvite>lambdaQuery()
+                .eq(LedgerInvite::getLedgerId, ledger.getId())
+                .eq(LedgerInvite::getUuid, inviteUuid)
+                .last("FOR UPDATE"));
+        if (invite == null) {
+            throw new BusinessException(ErrorCode.NOT_FOUND, "邀请码不存在");
+        }
+        if (invite.getDisabledAt() != null) {
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        int affected = baseMapper.update(null, Wrappers.<LedgerInvite>lambdaUpdate()
+                .eq(LedgerInvite::getId, invite.getId())
+                .isNull(LedgerInvite::getDisabledAt)
+                .set(LedgerInvite::getDisabledAt, now));
+        if (affected != 1) {
+            throw new BusinessException(ErrorCode.CONFLICT, "邀请码状态已变化，请刷新后重试");
+        }
+        changeLogService.record(ledger.getId(), "invite", invite.getUuid(), "delete", userId);
+    }
+
+    @Override
     public InviteResp getByCode(String code) {
         LedgerInvite invite = requireInvite(code);
         Ledger ledger = ledgerMapper.selectById(invite.getLedgerId());
@@ -132,12 +164,16 @@ public class InviteServiceImpl extends ServiceImpl<LedgerInviteMapper, LedgerInv
         if (isUnusable(invite)) {
             return toRestrictedResp(invite);
         }
-        return toResp(invite, ledger);
+        InviteResp resp = toResp(invite, ledger);
+        if (isLoggedIn()) {
+            resp.setClaimablePeople(claimablePeople(ledger.getId(), StpUtil.getLoginIdAsLong()));
+        }
+        return resp;
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public InviteJoinResp join(String code) {
+    public InviteJoinResp join(String code, InviteJoinReq req) {
         Long userId = StpUtil.getLoginIdAsLong();
         LedgerInvite located = requireInvite(code);
         Ledger ledger = requireActiveLedgerForMutation(located.getLedgerId());
@@ -160,6 +196,11 @@ public class InviteServiceImpl extends ServiceImpl<LedgerInviteMapper, LedgerInv
             ensureInviteCapacity(invite);
         }
         UserAccount user = requireCurrentAccountForJoin(userId);
+        String claimPersonUuid = req == null ? null : req.getClaimPersonUuid();
+        LedgerPerson claimedPerson = null;
+        if (claimPersonUuid != null && !claimPersonUuid.isBlank()) {
+            claimedPerson = claimUnlinkedPerson(ledger, user, claimPersonUuid, userId);
+        }
         LedgerMember member;
         if (exists == null) {
             member = new LedgerMember();
@@ -179,7 +220,9 @@ public class InviteServiceImpl extends ServiceImpl<LedgerInviteMapper, LedgerInv
             }
             member = exists;
         }
-        LedgerPerson person = ensureLinkedPerson(ledger, user, userId);
+        LedgerPerson person = claimedPerson == null
+                ? ensureLinkedPerson(ledger, user, userId)
+                : claimedPerson;
         if (admission) {
             incrementInviteUsage(invite);
         }
@@ -202,6 +245,79 @@ public class InviteServiceImpl extends ServiceImpl<LedgerInviteMapper, LedgerInv
         if (invite.getMaxUses() != null && invite.getUsedCount() >= invite.getMaxUses()) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "邀请码使用次数已达上限");
         }
+    }
+
+    private boolean isLoggedIn() {
+        try {
+            return StpUtil.isLogin();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private List<InviteClaimablePersonResp> claimablePeople(Long ledgerId, Long userId) {
+        List<LedgerPerson> people = ledgerPersonMapper.selectList(
+                Wrappers.<LedgerPerson>lambdaQuery()
+                        .eq(LedgerPerson::getLedgerId, ledgerId)
+                        .isNull(LedgerPerson::getLinkedUserId)
+                        .isNull(LedgerPerson::getDeletedAt)
+                        .orderByAsc(LedgerPerson::getName)
+                        .orderByAsc(LedgerPerson::getId));
+        return people.stream().map(person -> {
+            InviteClaimablePersonResp resp = new InviteClaimablePersonResp();
+            resp.setUuid(person.getUuid());
+            resp.setName(person.getName());
+            resp.setAvatar(person.getAvatar());
+            return resp;
+        }).toList();
+    }
+
+    private LedgerPerson claimUnlinkedPerson(
+            Ledger ledger,
+            UserAccount user,
+            String personUuid,
+            Long operatorId
+    ) {
+        List<LedgerPerson> linked = ledgerPersonMapper.selectList(
+                Wrappers.<LedgerPerson>lambdaQuery()
+                        .eq(LedgerPerson::getLedgerId, ledger.getId())
+                        .eq(LedgerPerson::getLinkedUserId, user.getId())
+                        .isNull(LedgerPerson::getDeletedAt)
+                        .last("FOR UPDATE"));
+        if (!linked.isEmpty()) {
+            if (linked.get(0).getUuid().equals(personUuid)) {
+                return linked.get(0);
+            }
+            throw new BusinessException(ErrorCode.CONFLICT, "你已绑定账本中的其他参与人");
+        }
+        LedgerPerson person = ledgerPersonMapper.selectOne(
+                Wrappers.<LedgerPerson>lambdaQuery()
+                        .eq(LedgerPerson::getLedgerId, ledger.getId())
+                        .eq(LedgerPerson::getUuid, personUuid)
+                        .last("FOR UPDATE"));
+        if (person == null || person.getDeletedAt() != null || person.getLinkedUserId() != null) {
+            throw new BusinessException(ErrorCode.CONFLICT, "该参与人已被其他成员认领，请换一个");
+        }
+        int nextVersion = person.getVersion() + 1;
+        int affected = ledgerPersonMapper.update(null,
+                Wrappers.<LedgerPerson>lambdaUpdate()
+                        .eq(LedgerPerson::getId, person.getId())
+                        .eq(LedgerPerson::getVersion, person.getVersion())
+                        .isNull(LedgerPerson::getLinkedUserId)
+                        .isNull(LedgerPerson::getDeletedAt)
+                        .set(LedgerPerson::getLinkedUserId, user.getId())
+                        .set(LedgerPerson::getAvatar,
+                                com.simon.ledger.common.InputValues.avatar(user.getAvatar()))
+                        .set(LedgerPerson::getUpdatedAt, LocalDateTime.now())
+                        .set(LedgerPerson::getVersion, nextVersion));
+        if (affected != 1) {
+            throw new BusinessException(ErrorCode.CONFLICT, "该参与人已被其他成员认领，请换一个");
+        }
+        person.setLinkedUserId(user.getId());
+        person.setAvatar(com.simon.ledger.common.InputValues.avatar(user.getAvatar()));
+        person.setVersion(nextVersion);
+        changeLogService.record(ledger.getId(), "person", person.getUuid(), "claim", operatorId);
+        return person;
     }
 
     private LedgerPerson ensureLinkedPerson(Ledger ledger, UserAccount user, Long operatorId) {

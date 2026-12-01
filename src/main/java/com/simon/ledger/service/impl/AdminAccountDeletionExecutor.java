@@ -91,6 +91,10 @@ public class AdminAccountDeletionExecutor {
                 }
                 jdbc.update("UPDATE ledger_member SET role = 'owner', version = version + 1 WHERE ledger_id = ? AND user_id = ?",
                         ledgerId, successorId);
+                String successorMemberUuid = jdbc.queryForObject("""
+                        SELECT uuid FROM ledger_member WHERE ledger_id = ? AND user_id = ?
+                        """, String.class, ledgerId, successorId);
+                changeLogService.record(ledgerId, "member", successorMemberUuid, "update", userId);
                 detachRetainedLedger(ledgerId, userId, ledger.getUuid(), true);
             }
         }

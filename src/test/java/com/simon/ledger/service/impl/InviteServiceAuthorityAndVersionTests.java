@@ -11,6 +11,7 @@ import com.simon.ledger.common.LedgerRoles;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.common.exception.VersionConflictException;
 import com.simon.ledger.dto.req.InviteCreateReq;
+import com.simon.ledger.dto.req.InviteJoinReq;
 import com.simon.ledger.dto.req.InviteRegenerateReq;
 import com.simon.ledger.dto.resp.InviteResp;
 import com.simon.ledger.dto.resp.InviteJoinResp;
@@ -131,7 +132,7 @@ class InviteServiceAuthorityAndVersionTests {
         when(memberMapper.selectOne(any())).thenReturn(existing);
         when(userMapper.selectOne(any())).thenReturn(user(7L));
         when(personMapper.selectList(any())).thenReturn(List.of(person()));
-        InviteJoinResp response = assertDoesNotThrow(() -> loggedIn(() -> service.join("INVITE01")));
+        InviteJoinResp response = assertDoesNotThrow(() -> loggedIn(() -> service.join("INVITE01", null)));
         assertEquals(java.math.BigDecimal.ONE,response.getLedgerExchangeRateToCny());
         assertEquals(java.math.BigDecimal.ONE,response.getInvite().getLedgerExchangeRateToCny());
         assertEquals(java.math.BigDecimal.ONE,response.getLedger().getExchangeRateToCny());
@@ -184,7 +185,7 @@ class InviteServiceAuthorityAndVersionTests {
         when(userMapper.selectOne(any())).thenReturn(user(7L));
         when(personMapper.selectList(any())).thenReturn(List.of(person()));
 
-        assertEquals("INVITE01", loggedIn(() -> service.join("INVITE01")).getCode());
+        assertEquals("INVITE01", loggedIn(() -> service.join("INVITE01", null)).getCode());
         ArgumentCaptor<Wrapper<LedgerInvite>> initialInviteRead = inviteWrapperCaptor();
         ArgumentCaptor<Wrapper<Ledger>> ledgerRead = ledgerWrapperCaptor();
         ArgumentCaptor<Wrapper<LedgerInvite>> lockedInviteRead = inviteWrapperCaptor();
@@ -220,7 +221,7 @@ class InviteServiceAuthorityAndVersionTests {
         when(personMapper.insert(any(LedgerPerson.class))).thenReturn(1);
         when(inviteMapper.update(isNull(), any())).thenReturn(1);
 
-        InviteJoinResp response = loggedIn(() -> service.join("INVITE01"));
+        InviteJoinResp response = loggedIn(() -> service.join("INVITE01", null));
 
         assertEquals("INVITE01", response.getCode());
         assertEquals("ledger-uuid", response.getLedger().getUuid());
@@ -239,6 +240,114 @@ class InviteServiceAuthorityAndVersionTests {
     }
 
     @Test
+    void ownerCanRevokeCurrentInviteDirectly() {
+        LedgerMember owner = member(21L, "owner-member", 7L, LedgerRoles.OWNER, 3, null);
+        LedgerInvite invite = invite(LedgerRoles.VIEWER, 7L);
+        when(ledgerMapper.selectOne(any())).thenReturn(ledger());
+        when(memberMapper.selectOne(any())).thenReturn(owner);
+        when(inviteMapper.selectOne(any())).thenReturn(invite);
+        when(inviteMapper.update(isNull(), any())).thenReturn(1);
+
+        loggedIn(() -> {
+            service.revoke("ledger-uuid", invite.getUuid());
+            return null;
+        });
+
+        verify(inviteMapper).update(isNull(), any());
+        verify(changeLogService).record(11L, "invite", invite.getUuid(), "delete", 7L);
+    }
+
+    @Test
+    void editorCannotRevokeInvite() {
+        LedgerMember editor = member(21L, "editor-member", 7L, LedgerRoles.EDITOR, 3, null);
+        when(ledgerMapper.selectOne(any())).thenReturn(ledger());
+        when(memberMapper.selectOne(any())).thenReturn(editor);
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> loggedIn(() -> {
+                    service.revoke("ledger-uuid", "invite-uuid");
+                    return null;
+                }));
+
+        assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+    }
+
+    @Test
+    void joiningUserCanClaimAnUnlinkedManualPerson() {
+        LedgerInvite invite = invite(LedgerRoles.VIEWER, 9L);
+        LedgerMember existingMember = member(22L, "existing-member", 7L,
+                LedgerRoles.VIEWER, 3, null);
+        LedgerPerson manual = person();
+        manual.setUuid("manual-xiaoming");
+        manual.setLinkedUserId(null);
+        when(inviteMapper.selectOne(any())).thenReturn(invite, invite);
+        when(ledgerMapper.selectOne(any())).thenReturn(ledger());
+        when(memberMapper.selectOne(any())).thenReturn(existingMember);
+        when(userMapper.selectOne(any())).thenReturn(user(7L));
+        when(personMapper.selectList(any())).thenReturn(List.of());
+        when(personMapper.selectOne(any())).thenReturn(manual);
+        when(personMapper.update(isNull(), any())).thenReturn(1);
+        when(memberMapper.selectList(any())).thenReturn(List.of(existingMember));
+        when(userMapper.selectList(any())).thenReturn(List.of(user(7L)));
+        InviteJoinReq request = new InviteJoinReq();
+        request.setClaimPersonUuid("manual-xiaoming");
+
+        InviteJoinResp response = loggedIn(() -> service.join("INVITE01", request));
+
+        assertEquals("manual-xiaoming", response.getPerson().getUuid());
+        assertEquals(7L, manual.getLinkedUserId());
+        assertEquals(3, manual.getVersion());
+        verify(changeLogService).record(11L, "person", "manual-xiaoming", "claim", 7L);
+        verify(personMapper, never()).insert(any(LedgerPerson.class));
+    }
+
+    @Test
+    void concurrentClaimByAnotherUserReturnsConflict() {
+        LedgerInvite invite = invite(LedgerRoles.VIEWER, 9L);
+        LedgerMember existingMember = member(22L, "existing-member", 7L,
+                LedgerRoles.VIEWER, 3, null);
+        LedgerPerson manual = person();
+        manual.setUuid("manual-xiaoming");
+        manual.setLinkedUserId(null);
+        when(inviteMapper.selectOne(any())).thenReturn(invite, invite);
+        when(ledgerMapper.selectOne(any())).thenReturn(ledger());
+        when(memberMapper.selectOne(any())).thenReturn(existingMember);
+        when(userMapper.selectOne(any())).thenReturn(user(7L));
+        when(personMapper.selectList(any())).thenReturn(List.of());
+        when(personMapper.selectOne(any())).thenReturn(manual);
+        when(personMapper.update(isNull(), any())).thenReturn(0);
+        InviteJoinReq request = new InviteJoinReq();
+        request.setClaimPersonUuid("manual-xiaoming");
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> loggedIn(() -> service.join("INVITE01", request)));
+
+        assertEquals(ErrorCode.CONFLICT, error.getErrorCode());
+        assertEquals("该参与人已被其他成员认领，请换一个", error.getMessage());
+    }
+
+    @Test
+    void invitePreviewListsUnlinkedManualPeopleOnlyForLoggedInUsers() {
+        LedgerInvite invite = invite(LedgerRoles.VIEWER, 9L);
+        LedgerPerson manual = person();
+        manual.setUuid("manual-xiaoming");
+        manual.setLinkedUserId(null);
+        when(inviteMapper.selectOne(any())).thenReturn(invite);
+        when(ledgerMapper.selectById(any())).thenReturn(ledger());
+        when(memberMapper.selectList(any())).thenReturn(List.of());
+
+        InviteResp response = loggedIn(() -> service.getByCode("INVITE01"));
+        InviteResp loggedOut = service.getByCode("INVITE01");
+
+        // The logged-in call attaches the claimable list from a fresh person query.
+        when(personMapper.selectList(any())).thenReturn(List.of(manual));
+        response = loggedIn(() -> service.getByCode("INVITE01"));
+        assertEquals(1, response.getClaimablePeople().size());
+        assertEquals("manual-xiaoming", response.getClaimablePeople().get(0).getUuid());
+        assertNull(loggedOut.getClaimablePeople());
+    }
+
+    @Test
     void deletedLinkedPersonIsRestoredWithSameUuidAndNextVersion() {
         LedgerMember existingMember = restorableMember(0, 4, null);
         LedgerPerson deletedPerson = person();
@@ -253,7 +362,7 @@ class InviteServiceAuthorityAndVersionTests {
         when(inviteMapper.update(isNull(), any())).thenReturn(1);
         when(memberMapper.selectList(any())).thenReturn(List.of());
 
-        InviteJoinResp response = loggedIn(() -> service.join("INVITE01"));
+        InviteJoinResp response = loggedIn(() -> service.join("INVITE01", null));
 
         assertEquals("person-uuid", response.getPerson().getUuid());
         assertEquals(5, response.getPerson().getVersion());
@@ -281,7 +390,7 @@ class InviteServiceAuthorityAndVersionTests {
         when(personMapper.selectList(any())).thenReturn(List.of(existingPerson));
         when(personMapper.update(isNull(), any())).thenReturn(1);
 
-        InviteJoinResp response = loggedIn(() -> service.join("INVITE01"));
+        InviteJoinResp response = loggedIn(() -> service.join("INVITE01", null));
 
         assertEquals("Nickname", response.getPerson().getName());
         assertEquals(3, response.getPerson().getVersion());
@@ -304,7 +413,7 @@ class InviteServiceAuthorityAndVersionTests {
         when(inviteMapper.selectOne(any())).thenReturn(invite(LedgerRoles.VIEWER, 9L));
         when(ledgerMapper.selectOne(any())).thenReturn(null);
         BusinessException joinFailure = assertThrows(BusinessException.class,
-                () -> loggedIn(() -> service.join("INVITE01")));
+                () -> loggedIn(() -> service.join("INVITE01", null)));
         assertEquals(ErrorCode.NOT_FOUND, joinFailure.getErrorCode());
         verify(inviteMapper, org.mockito.Mockito.times(1)).selectOne(any());
         verify(memberMapper, never()).selectOne(any());
@@ -347,7 +456,7 @@ class InviteServiceAuthorityAndVersionTests {
         when(memberMapper.selectOne(any())).thenReturn(member(31L, "creator-member", 9L, LedgerRoles.ADMIN, 1, null));
 
         BusinessException exception = assertThrows(BusinessException.class,
-                () -> loggedIn(() -> service.join("INVITE01")));
+                () -> loggedIn(() -> service.join("INVITE01", null)));
 
         assertEquals(ErrorCode.FORBIDDEN, exception.getErrorCode());
         assertNull(exception.getData());
@@ -365,7 +474,7 @@ class InviteServiceAuthorityAndVersionTests {
         when(ledgerMapper.selectOne(any())).thenReturn(ledger());
 
         BusinessException exception = assertThrows(BusinessException.class,
-                () -> loggedIn(() -> service.join("INVITE01")));
+                () -> loggedIn(() -> service.join("INVITE01", null)));
 
         assertEquals(ErrorCode.BAD_REQUEST, exception.getErrorCode());
         verify(memberMapper, never()).selectOne(any());
@@ -398,7 +507,7 @@ class InviteServiceAuthorityAndVersionTests {
         when(userMapper.selectById(8L)).thenReturn(latestUser);
 
         VersionConflictException exception = assertThrows(VersionConflictException.class,
-                () -> loggedIn(() -> service.join("INVITE01")));
+                () -> loggedIn(() -> service.join("INVITE01", null)));
 
         assertEquals(ErrorCode.CONFLICT, exception.getErrorCode());
         ConflictResp conflict = (ConflictResp) exception.getData();
@@ -434,7 +543,7 @@ class InviteServiceAuthorityAndVersionTests {
         when(memberMapper.selectOne(any())).thenReturn(observed).thenReturn(null);
 
         VersionConflictException exception = assertThrows(VersionConflictException.class,
-                () -> loggedIn(() -> service.join("INVITE01")));
+                () -> loggedIn(() -> service.join("INVITE01", null)));
 
         assertEquals(ErrorCode.CONFLICT, exception.getErrorCode());
         ConflictResp conflict = (ConflictResp) exception.getData();
@@ -458,7 +567,7 @@ class InviteServiceAuthorityAndVersionTests {
         when(inviteMapper.update(isNull(), any())).thenReturn(1);
         when(memberMapper.selectList(any())).thenReturn(List.of());
 
-        InviteResp response = loggedIn(() -> service.join("INVITE01"));
+        InviteResp response = loggedIn(() -> service.join("INVITE01", null));
 
         assertEquals(LedgerRoles.VIEWER, response.getRole());
         ArgumentCaptor<LambdaUpdateWrapper<LedgerMember>> captor = memberUpdateCaptor();
@@ -627,6 +736,7 @@ class InviteServiceAuthorityAndVersionTests {
     private <T> T loggedIn(ServiceCall<T> call) {
         try (MockedStatic<StpUtil> stpUtil = org.mockito.Mockito.mockStatic(StpUtil.class)) {
             stpUtil.when(StpUtil::getLoginIdAsLong).thenReturn(7L);
+            stpUtil.when(StpUtil::isLogin).thenReturn(true);
             return call.call();
         }
     }

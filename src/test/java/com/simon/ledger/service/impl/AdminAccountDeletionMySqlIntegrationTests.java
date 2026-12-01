@@ -223,8 +223,8 @@ class AdminAccountDeletionMySqlIntegrationTests {
             request.setNickname("Avatar"); request.setPassword("password"); request.setAvatar(avatar);
             var user = authService.register(request);
             withLogin(id("user_account",user.getUuid()), () -> {
-                var first = inviteService.join("invite-shared");
-                var second = inviteService.join("invite-shared");
+                var first = inviteService.join("invite-shared", null);
+                var second = inviteService.join("invite-shared", null);
                 assertEquals(avatar==null ? "" : avatar,first.getPerson().getAvatar());
                 assertEquals(first.getPerson().getUuid(),second.getPerson().getUuid());
                 assertEquals(first.getPerson().getVersion(),second.getPerson().getVersion());

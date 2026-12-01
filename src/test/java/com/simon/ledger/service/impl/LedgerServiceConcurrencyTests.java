@@ -332,6 +332,21 @@ class LedgerServiceConcurrencyTests {
     }
 
     @Test
+    void formerOwnerAsAdminCanLeaveAfterOwnershipTransfer() {
+        Ledger ledger = ledger(8, null);
+        LedgerMember formerOwner = member("admin", 4, null);
+        stubLedgerAndMember(ledger, formerOwner);
+        when(memberMapper.update(isNull(), any())).thenReturn(1);
+
+        VersionMutationResp response = loggedIn(() -> service.leave("ledger-uuid", deleteReq(4)));
+
+        assertEquals("member-uuid", response.getUuid());
+        assertEquals(5, response.getVersion());
+        assertTrue(response.getDeleted());
+        verify(changeLogService).record(11L, "member", "member-uuid", "delete", 7L);
+    }
+
+    @Test
     void leaveLocksOnlyActiveLedgerAndDeletedLedgerIsNotFoundBeforeMemberWriteOrLog() {
         Ledger deletedLedger = ledger(8, LocalDateTime.now());
         when(ledgerMapper.selectOne(any())).thenAnswer(invocation -> {

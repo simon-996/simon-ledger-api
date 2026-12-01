@@ -3,6 +3,7 @@ package com.simon.ledger.controller;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.simon.ledger.common.Result;
+import com.simon.ledger.dto.req.InviteJoinReq;
 import com.simon.ledger.dto.resp.InviteJoinResp;
 import com.simon.ledger.dto.resp.InviteResp;
 import org.junit.jupiter.api.Test;
@@ -54,7 +55,9 @@ class InviteJoinContractTests {
 
     @Test
     void joinControllerExposesTheNestedResponseTypeOnTheJoinPath() throws Exception {
-        Method join = InviteController.class.getMethod("join", String.class, String.class);
+        Method join = InviteController.class.getMethod(
+                "join", String.class, String.class, InviteJoinReq.class
+        );
         PostMapping mapping = join.getAnnotation(PostMapping.class);
         assertNotNull(mapping);
         assertTrue(java.util.Arrays.asList(mapping.value()).contains("/api/invites/{code}/join"));

@@ -13,13 +13,16 @@ import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.common.exception.VersionConflictException;
 import com.simon.ledger.controller.MemberController;
 import com.simon.ledger.dto.req.MemberRoleUpdateReq;
+import com.simon.ledger.dto.req.TransferOwnershipReq;
 import com.simon.ledger.dto.req.VersionDeleteReq;
 import com.simon.ledger.dto.resp.ConflictResp;
 import com.simon.ledger.dto.resp.MemberResp;
 import com.simon.ledger.dto.resp.VersionMutationResp;
 import com.simon.ledger.entity.Ledger;
+import com.simon.ledger.entity.LedgerInvite;
 import com.simon.ledger.entity.LedgerMember;
 import com.simon.ledger.entity.UserAccount;
+import com.simon.ledger.mapper.LedgerInviteMapper;
 import com.simon.ledger.mapper.LedgerMapper;
 import com.simon.ledger.mapper.LedgerMemberMapper;
 import com.simon.ledger.mapper.UserAccountMapper;
@@ -71,6 +74,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class MemberServiceConcurrencyTests {
 
     @Mock private LedgerMapper ledgerMapper;
+    @Mock private LedgerInviteMapper inviteMapper;
     @Mock private LedgerMemberMapper memberMapper;
     @Mock private UserAccountMapper userMapper;
     @Mock private ChangeLogService changeLogService;
@@ -81,8 +85,9 @@ class MemberServiceConcurrencyTests {
     void setUp() {
         initializeLambdaMetadata(Ledger.class);
         initializeLambdaMetadata(LedgerMember.class);
+        initializeLambdaMetadata(LedgerInvite.class);
         initializeLambdaMetadata(UserAccount.class);
-        service = new MemberServiceImpl(ledgerMapper, userMapper, changeLogService);
+        service = new MemberServiceImpl(ledgerMapper, inviteMapper, userMapper, changeLogService);
         ReflectionTestUtils.setField(service, "baseMapper", memberMapper);
     }
 
@@ -550,6 +555,58 @@ class MemberServiceConcurrencyTests {
                 .andExpect(jsonPath("$.data.version").value(6));
         verify(idempotencyService).execute(eq("restore-key"), eq("POST"),
                 eq("/api/ledgers/ledger-uuid/members/member-uuid/restore"), eq(MemberResp.class), any());
+    }
+
+    @Test
+    void ownerTransfersOwnershipAndBothMemberRolesMoveAtomically() {
+        Ledger ledger = ledger();
+        ledger.setOwnerUserId(7L);
+        ledger.setVersion(2);
+        LedgerMember owner = member(21L, "owner-member", 7L, LedgerRoles.OWNER, 3, null);
+        LedgerMember target = member(22L, "member-uuid", 8L, LedgerRoles.EDITOR, 4, null);
+        when(ledgerMapper.selectOne(any())).thenReturn(ledger);
+        when(memberMapper.selectOne(any())).thenReturn(owner, target);
+        when(userMapper.selectById(8L)).thenReturn(user(8L));
+        when(ledgerMapper.update(isNull(), any())).thenReturn(1);
+        when(memberMapper.update(isNull(), any())).thenReturn(1);
+        TransferOwnershipReq request = new TransferOwnershipReq();
+        request.setTargetMemberUuid("member-uuid");
+        request.setVersion(2);
+
+        MemberResp response = loggedIn(() -> service.transferOwnership("ledger-uuid", request));
+
+        assertEquals(LedgerRoles.OWNER, response.getRole());
+        assertEquals(5, response.getVersion());
+        assertEquals(LedgerRoles.ADMIN, owner.getRole());
+        assertEquals(8L, ledger.getOwnerUserId());
+        verify(changeLogService).record(11L, "ledger", "ledger-uuid", "transfer", 7L);
+    }
+
+    @Test
+    void adminCannotTransferOwnership() {
+        LedgerMember admin = member(21L, "admin-member", 7L, LedgerRoles.ADMIN, 3, null);
+        when(ledgerMapper.selectOne(any())).thenReturn(ledger());
+        when(memberMapper.selectOne(any())).thenReturn(admin);
+        TransferOwnershipReq request = new TransferOwnershipReq();
+        request.setTargetMemberUuid("member-uuid");
+        request.setVersion(2);
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> loggedIn(() -> service.transferOwnership("ledger-uuid", request)));
+
+        assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+    }
+
+    @Test
+    void removingMemberDisablesCurrentUsableInvite() {
+        LedgerMember owner = member(21L, "owner-member", 7L, LedgerRoles.OWNER, 3, null);
+        LedgerMember target = member(22L, "member-uuid", 8L, LedgerRoles.EDITOR, 4, null);
+        stubLedgerOperatorTarget(owner, target);
+        when(memberMapper.update(isNull(), any())).thenReturn(1);
+
+        loggedIn(() -> service.remove("ledger-uuid", "member-uuid", deleteReq(4)));
+
+        verify(inviteMapper).update(isNull(), any());
     }
 
     @Test

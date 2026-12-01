@@ -2,6 +2,7 @@ package com.simon.ledger.controller;
 
 import com.simon.ledger.common.Result;
 import com.simon.ledger.dto.req.InviteCreateReq;
+import com.simon.ledger.dto.req.InviteJoinReq;
 import com.simon.ledger.dto.req.InviteRegenerateReq;
 import com.simon.ledger.dto.resp.InviteResp;
 import com.simon.ledger.dto.resp.InviteJoinResp;
@@ -11,6 +12,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -65,6 +67,16 @@ public class InviteController {
         ));
     }
 
+    @Operation(summary = "撤销邀请")
+    @DeleteMapping("/api/ledgers/{ledgerUuid}/invites/{inviteUuid}")
+    public Result<Void> revoke(
+            @PathVariable String ledgerUuid,
+            @PathVariable String inviteUuid
+    ) {
+        inviteService.revoke(ledgerUuid, inviteUuid);
+        return Result.ok(null);
+    }
+
     @Operation(summary = "查询邀请")
     @GetMapping("/api/invites/{code}")
     public Result<InviteResp> getByCode(@PathVariable String code) {
@@ -75,14 +87,15 @@ public class InviteController {
     @PostMapping("/api/invites/{code}/join")
     public Result<InviteJoinResp> join(
             @PathVariable String code,
-            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey
+            @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestBody(required = false) InviteJoinReq req
     ) {
         return Result.ok(idempotencyService.execute(
                 idempotencyKey,
                 "POST",
                 "/api/invites/" + code + "/join",
                 InviteJoinResp.class,
-                () -> inviteService.join(code)
+                () -> inviteService.join(code, req)
         ));
     }
 }

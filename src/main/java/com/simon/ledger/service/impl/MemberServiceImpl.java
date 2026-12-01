@@ -8,13 +8,16 @@ import com.simon.ledger.common.LedgerRoles;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.common.exception.VersionConflictException;
 import com.simon.ledger.dto.req.MemberRoleUpdateReq;
+import com.simon.ledger.dto.req.TransferOwnershipReq;
 import com.simon.ledger.dto.req.VersionDeleteReq;
 import com.simon.ledger.dto.resp.ConflictResp;
 import com.simon.ledger.dto.resp.MemberResp;
 import com.simon.ledger.dto.resp.VersionMutationResp;
 import com.simon.ledger.entity.Ledger;
+import com.simon.ledger.entity.LedgerInvite;
 import com.simon.ledger.entity.LedgerMember;
 import com.simon.ledger.entity.UserAccount;
+import com.simon.ledger.mapper.LedgerInviteMapper;
 import com.simon.ledger.mapper.LedgerMapper;
 import com.simon.ledger.mapper.LedgerMemberMapper;
 import com.simon.ledger.mapper.UserAccountMapper;
@@ -37,6 +40,7 @@ public class MemberServiceImpl extends ServiceImpl<LedgerMemberMapper, LedgerMem
     private static final int MEMBER_STATUS_ACTIVE = 1;
 
     private final LedgerMapper ledgerMapper;
+    private final LedgerInviteMapper ledgerInviteMapper;
     private final UserAccountMapper userAccountMapper;
     private final ChangeLogService changeLogService;
 
@@ -128,8 +132,87 @@ public class MemberServiceImpl extends ServiceImpl<LedgerMemberMapper, LedgerMem
         target.setDeletedAt(updatedAt);
         target.setUpdatedAt(updatedAt);
         target.setVersion(nextVersion);
+        disableUsableInvites(ledger.getId(), updatedAt);
         changeLogService.record(ledger.getId(), "member", target.getUuid(), "delete", userId);
         return new VersionMutationResp(target.getUuid(), nextVersion, true);
+    }
+
+    private void disableUsableInvites(Long ledgerId, LocalDateTime now) {
+        ledgerInviteMapper.update(null, Wrappers.<LedgerInvite>lambdaUpdate()
+                .eq(LedgerInvite::getLedgerId, ledgerId)
+                .isNull(LedgerInvite::getDisabledAt)
+                .gt(LedgerInvite::getExpiresAt, now)
+                .apply("(max_uses IS NULL OR used_count < max_uses)")
+                .set(LedgerInvite::getDisabledAt, now));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public MemberResp transferOwnership(String ledgerUuid, TransferOwnershipReq req) {
+        Long userId = StpUtil.getLoginIdAsLong();
+        Ledger ledger = requireActiveLedgerForMutation(ledgerUuid);
+        LedgerMember operator = requireActiveMemberForUpdate(ledger.getId(), userId);
+        if (!LedgerRoles.OWNER.equals(operator.getRole())
+                || !userId.equals(ledger.getOwnerUserId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        LedgerMember target = requireMemberForMutation(ledger.getId(), req.getTargetMemberUuid());
+        if (target.getId().equals(operator.getId())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "不能转让给自己");
+        }
+        if (target.getDeletedAt() != null
+                || !Integer.valueOf(MEMBER_STATUS_ACTIVE).equals(target.getStatus())) {
+            throw new BusinessException(ErrorCode.CONFLICT, "目标成员已不在账本中");
+        }
+        UserAccount targetUser = userAccountMapper.selectById(target.getUserId());
+        if (targetUser == null || targetUser.getDeletedAt() != null) {
+            throw new BusinessException(ErrorCode.CONFLICT, "目标成员账号不可用");
+        }
+        if (!ledger.getVersion().equals(req.getVersion())) {
+            throw new BusinessException(ErrorCode.CONFLICT, "账本版本已变化，请刷新后重试");
+        }
+
+        LocalDateTime updatedAt = LocalDateTime.now();
+        int ledgerVersion = ledger.getVersion() + 1;
+        int affected = ledgerMapper.update(null, Wrappers.<Ledger>lambdaUpdate()
+                .eq(Ledger::getId, ledger.getId())
+                .eq(Ledger::getVersion, ledger.getVersion())
+                .isNull(Ledger::getDeletedAt)
+                .set(Ledger::getOwnerUserId, target.getUserId())
+                .set(Ledger::getVersion, ledgerVersion)
+                .set(Ledger::getUpdatedAt, updatedAt));
+        if (affected != 1) {
+            throw new BusinessException(ErrorCode.CONFLICT, "账本版本已变化，请刷新后重试");
+        }
+        ledger.setOwnerUserId(target.getUserId());
+        ledger.setVersion(ledgerVersion);
+        ledger.setUpdatedAt(updatedAt);
+
+        int operatorVersion = operator.getVersion() + 1;
+        int targetVersion = target.getVersion() + 1;
+        updateMemberRole(operator, LedgerRoles.ADMIN, operatorVersion, updatedAt);
+        updateMemberRole(target, LedgerRoles.OWNER, targetVersion, updatedAt);
+        changeLogService.record(ledger.getId(), "member", operator.getUuid(), "update", userId);
+        changeLogService.record(ledger.getId(), "member", target.getUuid(), "update", userId);
+        changeLogService.record(ledger.getId(), "ledger", ledger.getUuid(), "transfer", userId);
+        return toResp(target, targetUser);
+    }
+
+    private void updateMemberRole(LedgerMember member, String role, int version, LocalDateTime updatedAt) {
+        int affected = baseMapper.update(null, Wrappers.<LedgerMember>lambdaUpdate()
+                .eq(LedgerMember::getId, member.getId())
+                .eq(LedgerMember::getVersion, member.getVersion())
+                .eq(LedgerMember::getStatus, MEMBER_STATUS_ACTIVE)
+                .isNull(LedgerMember::getDeletedAt)
+                .set(LedgerMember::getRole, role)
+                .set(LedgerMember::getVersion, version)
+                .set(LedgerMember::getUpdatedAt, updatedAt));
+        if (affected != 1) {
+            throw new BusinessException(ErrorCode.CONFLICT, "成员状态已变化，请刷新后重试");
+        }
+        member.setRole(role);
+        member.setVersion(version);
+        member.setUpdatedAt(updatedAt);
     }
 
     @Override

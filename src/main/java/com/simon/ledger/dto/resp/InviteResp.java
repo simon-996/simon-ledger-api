@@ -28,6 +28,8 @@ public class InviteResp {
 
     private List<InviteMemberSummaryResp> ledgerMembers;
 
+    private List<InviteClaimablePersonResp> claimablePeople;
+
     private String role;
 
     private Integer maxUses;
