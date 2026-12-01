@@ -26,22 +26,39 @@ class AiBookkeepingAccessTests {
     @Mock private UserAccountMapper users;
     @Mock private LedgerMapper ledgers;
     @Mock private LedgerMemberMapper members;
+    @Mock private AiUsageLimiter limiter;
 
     @Test
     void deniesByDefaultBeforeLookingUpLedger() {
+        when(limiter.killSwitchEnabled()).thenReturn(false);
         UserAccount user = activeUser(false);
         when(users.selectById(7L)).thenReturn(user);
         try (MockedStatic<StpUtil> login = mockStatic(StpUtil.class)) {
             login.when(StpUtil::getLoginId).thenReturn("7");
             BusinessException error = assertThrows(BusinessException.class,
-                    () -> new AiBookkeepingAccess(users, ledgers, members).requireAllowed("ledger-1"));
+                    () -> new AiBookkeepingAccess(users, ledgers, members, limiter).requireAllowed("ledger-1"));
             assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
         }
         verifyNoInteractions(ledgers, members);
     }
 
     @Test
+    void rejectsAllCallsWhileKillSwitchIsOn() {
+        when(limiter.killSwitchEnabled()).thenReturn(true);
+        AiBookkeepingAccess access = new AiBookkeepingAccess(users, ledgers, members, limiter);
+        try (MockedStatic<StpUtil> login = mockStatic(StpUtil.class)) {
+            login.when(StpUtil::getLoginId).thenReturn("7");
+            BusinessException error = assertThrows(BusinessException.class,
+                    () -> access.requireAllowed("ledger-1"));
+            assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+            assertEquals("AI 记账临时维护中", error.getMessage());
+        }
+        verifyNoInteractions(users, ledgers, members);
+    }
+
+    @Test
     void requiresActiveWriterMembershipOnEveryCall() {
+        when(limiter.killSwitchEnabled()).thenReturn(false);
         UserAccount user = activeUser(true);
         Ledger ledger = new Ledger();
         ledger.setId(5L);
@@ -52,7 +69,7 @@ class AiBookkeepingAccessTests {
         when(users.selectById(7L)).thenReturn(user);
         when(ledgers.selectOne(any(Wrapper.class))).thenReturn(ledger);
         when(members.selectOne(any(Wrapper.class))).thenReturn(member);
-        AiBookkeepingAccess access = new AiBookkeepingAccess(users, ledgers, members);
+        AiBookkeepingAccess access = new AiBookkeepingAccess(users, ledgers, members, limiter);
         try (MockedStatic<StpUtil> login = mockStatic(StpUtil.class)) {
             login.when(StpUtil::getLoginId).thenReturn("7");
             assertEquals(ErrorCode.FORBIDDEN,

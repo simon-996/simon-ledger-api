@@ -11,6 +11,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.dto.req.AdminLoginReq;
+import com.simon.ledger.dto.resp.AdminAiUsageResp;
 import com.simon.ledger.dto.resp.AdminAuditLogResp;
 import com.simon.ledger.dto.resp.AdminDashboardResp;
 import com.simon.ledger.dto.resp.AdminLedgerRecordResp;
@@ -27,6 +28,7 @@ import com.simon.ledger.entity.LedgerMember;
 import com.simon.ledger.entity.LedgerPerson;
 import com.simon.ledger.entity.LedgerTransaction;
 import com.simon.ledger.entity.UserAccount;
+import com.simon.ledger.infrastructure.ai.AiProviderConfig;
 import com.simon.ledger.mapper.AdminOperationLogMapper;
 import com.simon.ledger.mapper.AdminUserMapper;
 import com.simon.ledger.mapper.LedgerChangeLogMapper;
@@ -50,6 +52,7 @@ import java.sql.Connection;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -73,6 +76,8 @@ public class AdminServiceImpl extends ServiceImpl<AdminUserMapper, AdminUser> im
     private final LedgerChangeLogMapper ledgerChangeLogMapper;
     private final DataSource dataSource;
     private final StringRedisTemplate redisTemplate;
+    private final AiUsageLimiter aiUsageLimiter;
+    private final AiProviderConfig aiProviderConfig;
 
     @Override
     public AdminLoginResp login(AdminLoginReq req) {
@@ -126,11 +131,18 @@ public class AdminServiceImpl extends ServiceImpl<AdminUserMapper, AdminUser> im
     }
 
     @Override
-    public PageResp<AdminUserRecordResp> users(String keyword, Integer page, Integer pageSize) {
+    public PageResp<AdminUserRecordResp> users(String keyword, Boolean aiEnabled, Integer page, Integer pageSize) {
         currentAdmin();
         LambdaQueryWrapper<UserAccount> wrapper = Wrappers.<UserAccount>lambdaQuery()
                 .isNull(UserAccount::getDeletedAt)
                 .orderByDesc(UserAccount::getCreatedAt);
+        if (Boolean.TRUE.equals(aiEnabled)) {
+            wrapper.eq(UserAccount::getAiBookkeepingEnabled, true);
+        } else if (Boolean.FALSE.equals(aiEnabled)) {
+            wrapper.and(q -> q.eq(UserAccount::getAiBookkeepingEnabled, false)
+                    .or()
+                    .isNull(UserAccount::getAiBookkeepingEnabled));
+        }
         if (StringUtils.hasText(keyword)) {
             String value = keyword.trim();
             wrapper.and(q -> q.like(UserAccount::getUuid, value)
@@ -171,6 +183,62 @@ public class AdminServiceImpl extends ServiceImpl<AdminUserMapper, AdminUser> im
         user.setAiBookkeepingEnabled(enabled);
         recordOperation(admin.getId(), enabled ? "ai_bookkeeping_grant" : "ai_bookkeeping_revoke",
                 "user_account", uuid, enabled ? "授权 AI 记账" : "撤销 AI 记账授权", previous, enabled);
+    }
+
+    @Override
+    public AdminAiUsageResp aiUsage() {
+        currentAdmin();
+        AiUsageLimiter.Usage usage = aiUsageLimiter.usageToday();
+        AdminAiUsageResp resp = new AdminAiUsageResp();
+        resp.setParseUsed(usage.parseUsed());
+        resp.setTranscribeUsed(usage.transcribeUsed());
+        resp.setParseLimit(usage.globalLimit());
+        resp.setTranscribeLimit(usage.globalLimit());
+        resp.setUserDailyLimit(usage.perUserLimit());
+        resp.setKillSwitchEnabled(aiUsageLimiter.killSwitchEnabled());
+        resp.setAiEnabledUserCount(userAccountMapper.selectCount(Wrappers.<UserAccount>lambdaQuery()
+                .eq(UserAccount::getAiBookkeepingEnabled, true)
+                .isNull(UserAccount::getDeletedAt)));
+        resp.setGeneratedAt(LocalDateTime.now());
+
+        List<Map.Entry<Long, long[]>> top = usage.userCounts().entrySet().stream()
+                .sorted(Comparator.<Map.Entry<Long, long[]>>comparingLong(entry ->
+                                entry.getValue()[0] + entry.getValue()[1])
+                        .reversed()
+                        .thenComparingLong(Map.Entry::getKey))
+                .limit(10)
+                .toList();
+        if (!top.isEmpty()) {
+            Set<Long> userIds = top.stream().map(Map.Entry::getKey).collect(Collectors.toSet());
+            Map<Long, UserAccount> users = userAccountMapper.selectList(Wrappers.<UserAccount>lambdaQuery()
+                            .in(UserAccount::getId, userIds))
+                    .stream().collect(Collectors.toMap(UserAccount::getId, Function.identity()));
+            for (Map.Entry<Long, long[]> entry : top) {
+                UserAccount user = users.get(entry.getKey());
+                AdminAiUsageResp.ActiveUser active = new AdminAiUsageResp.ActiveUser();
+                active.setUserUuid(user == null ? null : user.getUuid());
+                active.setNickname(user == null ? "已注销用户" : user.getNickname());
+                active.setAccount(user == null ? null : account(user));
+                active.setParseCount(entry.getValue()[0]);
+                active.setTranscribeCount(entry.getValue()[1]);
+                active.setTotalCount(entry.getValue()[0] + entry.getValue()[1]);
+                resp.getTopUsers().add(active);
+            }
+        }
+        return resp;
+    }
+
+    @Override
+    public void setAiKillSwitch(boolean enabled) {
+        AdminUser admin = currentAdmin();
+        boolean previous = aiUsageLimiter.killSwitchEnabled();
+        if (previous == enabled) {
+            return;
+        }
+        aiUsageLimiter.setKillSwitch(enabled);
+        recordOperation(admin.getId(), enabled ? "ai_kill_switch_on" : "ai_kill_switch_off",
+                "ai_config", "kill-switch",
+                enabled ? "开启 AI 全局熔断" : "恢复 AI 服务", previous, enabled);
     }
 
     @Override
@@ -220,8 +288,20 @@ public class AdminServiceImpl extends ServiceImpl<AdminUserMapper, AdminUser> im
         items.add(apiHealth());
         items.add(databaseHealth());
         items.add(redisHealth());
+        items.add(aiKeyHealth("DeepSeek 文本记账", aiProviderConfig.textAvailable(), "DEEPSEEK_API_KEY"));
+        items.add(aiKeyHealth("腾讯 ASR 语音转写", aiProviderConfig.voiceAvailable(),
+                "TENCENT_ASR_SECRET_ID / TENCENT_ASR_SECRET_KEY"));
         resp.setItems(items);
         return resp;
+    }
+
+    private AdminSystemHealthResp.Item aiKeyHealth(String name, boolean configured, String envName) {
+        AdminSystemHealthResp.Item item = new AdminSystemHealthResp.Item();
+        item.setName(name);
+        item.setStatus(configured ? "healthy" : "warning");
+        item.setLatency("--");
+        item.setDetail(configured ? "密钥已配置（值不展示）" : "未配置 " + envName);
+        return item;
     }
 
     private AdminUser currentAdmin() {

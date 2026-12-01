@@ -1,6 +1,7 @@
 package com.simon.ledger.service;
 
 import com.simon.ledger.dto.req.AuthLoginReq;
+import com.simon.ledger.dto.req.AuthPasswordChangeReq;
 import com.simon.ledger.dto.req.AuthProfileUpdateReq;
 import com.simon.ledger.dto.req.AuthRegisterReq;
 import com.simon.ledger.dto.resp.AuthLoginResp;
@@ -17,4 +18,6 @@ public interface AuthService {
     AuthUserResp me();
 
     AuthUserResp updateProfile(AuthProfileUpdateReq req);
+
+    void changePassword(AuthPasswordChangeReq req);
 }

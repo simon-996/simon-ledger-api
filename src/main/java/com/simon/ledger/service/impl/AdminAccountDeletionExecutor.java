@@ -1,11 +1,16 @@
 package com.simon.ledger.service.impl;
 
 import cn.hutool.core.util.IdUtil;
+import cn.hutool.crypto.digest.BCrypt;
+import cn.dev33.satoken.stp.StpUtil;
 import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.dto.req.AdminAccountDeletionReq;
+import com.simon.ledger.dto.req.SelfAccountDeletionReq;
 import com.simon.ledger.dto.resp.AdminAccountDeletionPreviewResp;
 import com.simon.ledger.dto.resp.AdminUserResp;
+import com.simon.ledger.entity.UserAccount;
+import com.simon.ledger.mapper.UserAccountMapper;
 import com.simon.ledger.service.AdminService;
 import com.simon.ledger.service.ChangeLogService;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +35,7 @@ public class AdminAccountDeletionExecutor {
 
     private final AdminService adminService;
     private final AdminAccountDeletionService previewService;
+    private final UserAccountMapper userAccountMapper;
     private final JdbcTemplate jdbc;
     private final ChangeLogService changeLogService;
     private final AccountDeletionSessions sessions;
@@ -37,6 +43,30 @@ public class AdminAccountDeletionExecutor {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void delete(String userUuid, AdminAccountDeletionReq req) {
         AdminUserResp admin = adminService.me();
+        deleteInternal(userUuid, req, admin.getUuid());
+    }
+
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public void deleteSelf(SelfAccountDeletionReq req) {
+        Long userId = StpUtil.getLoginIdAsLong();
+        UserAccount user = userAccountMapper.selectOne(
+                com.baomidou.mybatisplus.core.toolkit.Wrappers.<UserAccount>lambdaQuery()
+                        .eq(UserAccount::getId, userId)
+                        .isNull(UserAccount::getDeletedAt));
+        if (user == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "用户不存在或已删除");
+        }
+        if (!Integer.valueOf(1).equals(user.getStatus())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "账号已禁用");
+        }
+        if (!org.springframework.util.StringUtils.hasText(user.getPasswordHash())
+                || !BCrypt.checkpw(req.getPassword(), user.getPasswordHash())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "当前密码不正确");
+        }
+        deleteInternal(user.getUuid(), req, null);
+    }
+
+    private void deleteInternal(String userUuid, AdminAccountDeletionReq req, String actingAdminUuid) {
         if (!Objects.equals(userUuid, req.getConfirmUuid())) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "确认 UUID 与目标账号不一致");
         }
@@ -62,7 +92,7 @@ public class AdminAccountDeletionExecutor {
             throw new BusinessException(ErrorCode.CONFLICT, "关联账本已变化，请重新预览");
         }
 
-        AdminAccountDeletionPreviewResp preview = previewService.preview(userUuid);
+        AdminAccountDeletionPreviewResp preview = previewService.previewForUser(userUuid);
         if (!Objects.equals(preview.getFingerprint(), req.getFingerprint())) {
             throw new BusinessException(ErrorCode.CONFLICT, "删除预览已过期，请重新获取");
         }
@@ -119,18 +149,20 @@ public class AdminAccountDeletionExecutor {
             throw new BusinessException(ErrorCode.CONFLICT, "账号状态已变化，请重新预览");
         }
 
-        Long adminId = oneLong("SELECT id FROM admin_user WHERE uuid = ? AND deleted_at IS NULL", admin.getUuid());
-        if (adminId == null) {
-            throw new BusinessException(ErrorCode.FORBIDDEN, "后台账号不存在");
+        if (actingAdminUuid != null) {
+            Long adminId = oneLong("SELECT id FROM admin_user WHERE uuid = ? AND deleted_at IS NULL", actingAdminUuid);
+            if (adminId == null) {
+                throw new BusinessException(ErrorCode.FORBIDDEN, "后台账号不存在");
+            }
+            String detail = "转交账本=" + preview.getSummary().getLedgersToTransfer()
+                    + ",删除账本=" + preview.getSummary().getLedgersToDelete()
+                    + ",保留流水=" + preview.getSummary().getTransactionsToKeep()
+                    + ",删除流水=" + preview.getSummary().getTransactionsToDelete();
+            jdbc.update("""
+                    INSERT INTO admin_operation_log (uuid, admin_user_id, action, target_type, target_uuid, detail)
+                    VALUES (?, ?, 'delete_account', 'user_account', NULL, ?)
+                    """, IdUtil.fastSimpleUUID(), adminId, detail);
         }
-        String detail = "转交账本=" + preview.getSummary().getLedgersToTransfer()
-                + ",删除账本=" + preview.getSummary().getLedgersToDelete()
-                + ",保留流水=" + preview.getSummary().getTransactionsToKeep()
-                + ",删除流水=" + preview.getSummary().getTransactionsToDelete();
-        jdbc.update("""
-                INSERT INTO admin_operation_log (uuid, admin_user_id, action, target_type, target_uuid, detail)
-                VALUES (?, ?, 'delete_account', 'user_account', NULL, ?)
-                """, IdUtil.fastSimpleUUID(), adminId, detail);
 
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override

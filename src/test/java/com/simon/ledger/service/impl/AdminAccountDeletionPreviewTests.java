@@ -134,6 +134,34 @@ class AdminAccountDeletionPreviewTests {
     }
 
     @Test
+    void previewSelfUsesLoggedInAccountWithoutAdminValidation() {
+        UserAccount target = user(1, "target", "Target", 1);
+        when(userMapper.selectOne(any())).thenReturn(target);
+        when(memberMapper.selectList(any())).thenReturn(List.of());
+        when(ledgerMapper.selectList(any())).thenReturn(List.of());
+        try (var login = org.mockito.Mockito.mockStatic(cn.dev33.satoken.stp.StpUtil.class)) {
+            login.when(cn.dev33.satoken.stp.StpUtil::getLoginIdAsLong).thenReturn(1L);
+            AdminAccountDeletionPreviewResp preview = service().previewSelf();
+            assertEquals("target", preview.getUserUuid());
+            assertEquals("Target", preview.getNickname());
+        }
+        verify(adminService, never()).me();
+    }
+
+    @Test
+    void previewSelfRejectsDisabledAccountBeforeReadingLedgers() {
+        UserAccount target = user(1, "target", "Target", 2);
+        when(userMapper.selectOne(any())).thenReturn(target);
+        try (var login = org.mockito.Mockito.mockStatic(cn.dev33.satoken.stp.StpUtil.class)) {
+            login.when(cn.dev33.satoken.stp.StpUtil::getLoginIdAsLong).thenReturn(1L);
+            BusinessException error = assertThrows(BusinessException.class, () -> service().previewSelf());
+            assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+        }
+        verify(ledgerMapper, never()).selectList(any());
+        verify(adminService, never()).me();
+    }
+
+    @Test
     void fingerprintIsStableForQueryOrderAndChangesWithMembershipVersion() {
         String original = fingerprintFor(false, 1);
         assertEquals(original, fingerprintFor(true, 1));

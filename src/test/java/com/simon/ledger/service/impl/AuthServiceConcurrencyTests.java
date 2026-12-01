@@ -10,6 +10,7 @@ import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.common.exception.VersionConflictException;
 import com.simon.ledger.dto.req.AuthProfileUpdateReq;
+import com.simon.ledger.dto.req.AuthPasswordChangeReq;
 import com.simon.ledger.dto.resp.AuthUserResp;
 import com.simon.ledger.dto.resp.ConflictResp;
 import com.simon.ledger.entity.Ledger;
@@ -475,10 +476,93 @@ class AuthServiceConcurrencyTests {
         assertEquals(remoteVersion, ReflectionTestUtils.getField(snapshot, "version"));
     }
 
+    @Test
+    void changePasswordRejectsWrongOldPasswordWithoutWriting() {
+        UserAccount user = user(2);
+        user.setPasswordHash(cn.hutool.crypto.digest.BCrypt.hashpw("old-password"));
+        when(userAccountMapper.selectOne(any())).thenReturn(user);
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> withLoggedInUserVoid(() -> service.changePassword(passwordRequest("wrong", "new-password"))));
+
+        assertEquals(ErrorCode.BAD_REQUEST, error.getErrorCode());
+        assertEquals("原密码不正确", error.getMessage());
+        verify(userAccountMapper, never()).update(any(), any());
+    }
+
+    @Test
+    void changePasswordRejectsReusingTheSamePassword() {
+        UserAccount user = user(2);
+        user.setPasswordHash(cn.hutool.crypto.digest.BCrypt.hashpw("same-password"));
+        when(userAccountMapper.selectOne(any())).thenReturn(user);
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> withLoggedInUserVoid(() -> service.changePassword(passwordRequest("same-password", "same-password"))));
+
+        assertEquals(ErrorCode.BAD_REQUEST, error.getErrorCode());
+        assertEquals("新密码不能与原密码相同", error.getMessage());
+        verify(userAccountMapper, never()).update(any(), any());
+    }
+
+    @Test
+    void changePasswordStoresBcryptHashAndIncrementsVersion() {
+        UserAccount user = user(2);
+        user.setPasswordHash(cn.hutool.crypto.digest.BCrypt.hashpw("old-password"));
+        when(userAccountMapper.selectOne(any())).thenReturn(user);
+        when(userAccountMapper.update(isNull(), any())).thenReturn(1);
+
+        withLoggedInUserVoid(() -> service.changePassword(passwordRequest("old-password", "new-password")));
+
+        ArgumentCaptor<LambdaUpdateWrapper<UserAccount>> update = lambdaUpdateCaptor();
+        verify(userAccountMapper).update(isNull(), update.capture());
+        assertTrue(update.getValue().getSqlSegment().contains("version"));
+        assertTrue(update.getValue().getParamNameValuePairs().values().stream()
+                .filter(value -> value instanceof String text && text.startsWith("$2"))
+                .map(String.class::cast)
+                .anyMatch(hash -> cn.hutool.crypto.digest.BCrypt.checkpw("new-password", hash)));
+    }
+
+    @Test
+    void changedHashAcceptsTheNewPasswordAndRejectsTheOldOne() {
+        UserAccount user = user(2);
+        user.setEmail("user@example.test");
+        user.setStatus(1);
+        user.setPasswordHash(cn.hutool.crypto.digest.BCrypt.hashpw("old-password"));
+        when(userAccountMapper.selectOne(any())).thenReturn(user);
+        when(userAccountMapper.update(isNull(), any())).thenReturn(1);
+
+        withLoggedInUserVoid(() -> service.changePassword(passwordRequest("old-password", "new-password")));
+
+        ArgumentCaptor<LambdaUpdateWrapper<UserAccount>> update = lambdaUpdateCaptor();
+        verify(userAccountMapper).update(isNull(), update.capture());
+        String rehashed = update.getValue().getParamNameValuePairs().values().stream()
+                .filter(value -> value instanceof String text && text.startsWith("$2"))
+                .map(String.class::cast)
+                .filter(hash -> cn.hutool.crypto.digest.BCrypt.checkpw("new-password", hash))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(cn.hutool.crypto.digest.BCrypt.checkpw("new-password", rehashed));
+        assertFalse(cn.hutool.crypto.digest.BCrypt.checkpw("old-password", rehashed));
+    }
+
+    private AuthPasswordChangeReq passwordRequest(String oldPassword, String newPassword) {
+        AuthPasswordChangeReq request = new AuthPasswordChangeReq();
+        request.setOldPassword(oldPassword);
+        request.setNewPassword(newPassword);
+        return request;
+    }
+
     private AuthUserResp withLoggedInUser(ServiceCall call) {
         try (MockedStatic<StpUtil> stpUtil = org.mockito.Mockito.mockStatic(StpUtil.class)) {
             stpUtil.when(StpUtil::getLoginIdAsLong).thenReturn(7L);
             return call.call();
+        }
+    }
+
+    private void withLoggedInUserVoid(Runnable call) {
+        try (MockedStatic<StpUtil> stpUtil = org.mockito.Mockito.mockStatic(StpUtil.class)) {
+            stpUtil.when(StpUtil::getLoginIdAsLong).thenReturn(7L);
+            call.run();
         }
     }
 

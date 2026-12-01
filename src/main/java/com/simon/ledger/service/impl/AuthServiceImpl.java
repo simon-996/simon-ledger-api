@@ -9,6 +9,7 @@ import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.common.exception.VersionConflictException;
 import com.simon.ledger.dto.req.AuthLoginReq;
+import com.simon.ledger.dto.req.AuthPasswordChangeReq;
 import com.simon.ledger.dto.req.AuthProfileUpdateReq;
 import com.simon.ledger.dto.req.AuthRegisterReq;
 import com.simon.ledger.dto.resp.AuthLoginResp;
@@ -28,6 +29,7 @@ import com.simon.ledger.service.ChangeLogService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
@@ -167,6 +169,40 @@ public class AuthServiceImpl extends ServiceImpl<UserAccountMapper, UserAccount>
             }
         }
         throw new BusinessException(ErrorCode.CONFLICT, "关联账本状态变化，请重试");
+    }
+
+    @Override
+    @Transactional
+    public void changePassword(AuthPasswordChangeReq req) {
+        Long userId = StpUtil.getLoginIdAsLong();
+        UserAccount user = baseMapper.selectOne(Wrappers.<UserAccount>lambdaQuery()
+                .eq(UserAccount::getId, userId)
+                .isNull(UserAccount::getDeletedAt)
+                .last("FOR UPDATE"));
+        if (user == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "用户不存在或已删除");
+        }
+        if (STATUS_DISABLED == user.getStatus()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "账号已禁用");
+        }
+        if (!StringUtils.hasText(user.getPasswordHash())
+                || !BCrypt.checkpw(req.getOldPassword(), user.getPasswordHash())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "原密码不正确");
+        }
+        if (req.getOldPassword().equals(req.getNewPassword())) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "新密码不能与原密码相同");
+        }
+        int currentVersion = user.getVersion() == null ? 1 : user.getVersion();
+        int affected = baseMapper.update(null, Wrappers.<UserAccount>lambdaUpdate()
+                .eq(UserAccount::getId, userId)
+                .eq(UserAccount::getVersion, currentVersion)
+                .isNull(UserAccount::getDeletedAt)
+                .set(UserAccount::getPasswordHash, BCrypt.hashpw(req.getNewPassword()))
+                .set(UserAccount::getVersion, currentVersion + 1)
+                .set(UserAccount::getUpdatedAt, LocalDateTime.now()));
+        if (affected != 1) {
+            throw new BusinessException(ErrorCode.CONFLICT, "账号状态已变化，请重试");
+        }
     }
 
     private AuthUserResp updateProfileOnce(Long userId, AuthProfileUpdateReq req) {

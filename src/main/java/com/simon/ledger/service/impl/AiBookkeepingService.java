@@ -30,6 +30,9 @@ public class AiBookkeepingService {
     private final AiProviderConfig config;
 
     public AiCapabilityResp capability(String ledgerUuid) {
+        if (limiter.killSwitchEnabled()) {
+            return new AiCapabilityResp(false, false, "AI 记账临时维护中");
+        }
         try {
             access.requireAllowed(ledgerUuid);
         } catch (BusinessException exception) {

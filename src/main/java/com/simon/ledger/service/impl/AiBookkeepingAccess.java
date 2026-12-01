@@ -20,8 +20,12 @@ public class AiBookkeepingAccess {
     private final UserAccountMapper users;
     private final LedgerMapper ledgers;
     private final LedgerMemberMapper members;
+    private final AiUsageLimiter limiter;
 
     public Context requireAllowed(String ledgerUuid) {
+        if (limiter.killSwitchEnabled()) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "AI 记账临时维护中");
+        }
         final long userId;
         try {
             userId = Long.parseLong(StpUtil.getLoginId().toString());

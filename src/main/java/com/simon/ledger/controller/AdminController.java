@@ -4,6 +4,8 @@ import com.simon.ledger.common.Result;
 import com.simon.ledger.dto.req.AdminLoginReq;
 import com.simon.ledger.dto.req.AdminAccountDeletionReq;
 import com.simon.ledger.dto.req.AdminAiAccessReq;
+import com.simon.ledger.dto.req.AdminAiKillSwitchReq;
+import com.simon.ledger.dto.resp.AdminAiUsageResp;
 import com.simon.ledger.dto.resp.AdminAuditLogResp;
 import com.simon.ledger.dto.resp.AdminAccountDeletionPreviewResp;
 import com.simon.ledger.dto.resp.AdminDashboardResp;
@@ -76,16 +78,30 @@ public class AdminController {
     @GetMapping("/users")
     public Result<PageResp<AdminUserRecordResp>> users(
             @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) Boolean aiEnabled,
             @RequestParam(required = false) Integer page,
             @RequestParam(required = false) Integer pageSize
     ) {
-        return Result.ok(adminService.users(keyword, page, pageSize));
+        return Result.ok(adminService.users(keyword, aiEnabled, page, pageSize));
     }
 
     @Operation(summary = "设置用户 AI 记账权限")
     @PutMapping("/users/{uuid}/ai-bookkeeping-access")
     public Result<Void> setAiBookkeepingAccess(@PathVariable String uuid, @Valid @RequestBody AdminAiAccessReq req) {
         adminService.setAiBookkeepingAccess(uuid, req.getEnabled());
+        return Result.ok();
+    }
+
+    @Operation(summary = "AI 今日用量与熔断状态")
+    @GetMapping("/ai-usage")
+    public Result<AdminAiUsageResp> aiUsage() {
+        return Result.ok(adminService.aiUsage());
+    }
+
+    @Operation(summary = "设置 AI 全局熔断开关")
+    @PutMapping("/ai-config/kill-switch")
+    public Result<Void> setAiKillSwitch(@Valid @RequestBody AdminAiKillSwitchReq req) {
+        adminService.setAiKillSwitch(req.getEnabled());
         return Result.ok();
     }
 

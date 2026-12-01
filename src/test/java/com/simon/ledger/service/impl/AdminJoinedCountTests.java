@@ -53,7 +53,7 @@ class AdminJoinedCountTests {
                     LedgerMember.class);
         }
         service = new AdminServiceImpl(operationLogMapper, userAccountMapper, ledgerMapper,
-                ledgerMemberMapper, null, null, null, null, null);
+                ledgerMemberMapper, null, null, null, null, null, null, null);
         ReflectionTestUtils.setField(service, "baseMapper", adminUserMapper);
     }
 
@@ -82,7 +82,7 @@ class AdminJoinedCountTests {
 
         try (MockedStatic<StpUtil> login = mockStatic(StpUtil.class)) {
             login.when(StpUtil::getLoginId).thenReturn("admin:2");
-            PageResp<AdminUserRecordResp> result = service.users(null, 1, 20);
+            PageResp<AdminUserRecordResp> result = service.users(null, null, 1, 20);
             assertEquals(1, result.getRecords().size());
             assertEquals(1L, result.getRecords().get(0).getLedgerCount());
             assertEquals(0L, result.getRecords().get(0).getJoinedCount());

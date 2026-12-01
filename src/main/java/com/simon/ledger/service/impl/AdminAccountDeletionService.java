@@ -1,6 +1,7 @@
 package com.simon.ledger.service.impl;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import cn.dev33.satoken.stp.StpUtil;
 import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.dto.resp.AdminAccountDeletionPreviewResp;
@@ -49,6 +50,25 @@ public class AdminAccountDeletionService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public AdminAccountDeletionPreviewResp preview(String userUuid) {
         adminService.me();
+        return previewForUser(userUuid);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public AdminAccountDeletionPreviewResp previewSelf() {
+        long userId = StpUtil.getLoginIdAsLong();
+        UserAccount target = userAccountMapper.selectOne(Wrappers.<UserAccount>lambdaQuery()
+                .eq(UserAccount::getId, userId)
+                .isNull(UserAccount::getDeletedAt));
+        if (target == null) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "用户不存在或已删除");
+        }
+        if (!Objects.equals(target.getStatus(), 1)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN, "账号已禁用");
+        }
+        return previewForUser(target.getUuid());
+    }
+
+    AdminAccountDeletionPreviewResp previewForUser(String userUuid) {
         UserAccount target = userAccountMapper.selectOne(Wrappers.<UserAccount>lambdaQuery()
                 .eq(UserAccount::getUuid, userUuid));
         if (target == null) {
