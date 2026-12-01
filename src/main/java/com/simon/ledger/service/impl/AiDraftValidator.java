@@ -15,7 +15,6 @@ import java.math.BigDecimal;
 import java.time.DateTimeException;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
-import java.util.Currency;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -64,10 +63,8 @@ public class AiDraftValidator {
                 throw invalid();
             }
             entry.setAmount(amount);
-            String currency = requiredText(raw, "currencyCode", 3).toUpperCase();
-            try {
-                Currency.getInstance(currency);
-            } catch (IllegalArgumentException exception) {
+            String currency = requiredText(raw, "currencyCode", 16).toUpperCase();
+            if (!currency.matches("[A-Z][A-Z0-9]{2,15}")) {
                 throw invalid();
             }
             entry.setCurrencyCode(currency);

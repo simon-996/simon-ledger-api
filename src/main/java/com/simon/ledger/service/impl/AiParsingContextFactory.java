@@ -1,22 +1,26 @@
 package com.simon.ledger.service.impl;
 
+import com.simon.ledger.common.CurrencyRates;
 import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.dto.req.AiParseReq;
 import com.simon.ledger.entity.Ledger;
 import com.simon.ledger.entity.LedgerPerson;
+import com.simon.ledger.infrastructure.ai.AiCategoryContext;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.util.Currency;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
 @Component
 public class AiParsingContextFactory {
+    private static final String CURRENCY_CODE_PATTERN = "[A-Z][A-Z0-9]{2,15}";
+
     private final Clock clock;
 
     public AiParsingContextFactory() {
@@ -35,11 +39,7 @@ public class AiParsingContextFactory {
         String currency = ledger.getBaseCurrencyCode();
         if (currency == null || currency.isBlank()) throw badRequest("账本默认币种无效");
         currency = currency.trim().toUpperCase(Locale.ROOT);
-        try {
-            Currency.getInstance(currency);
-        } catch (IllegalArgumentException exception) {
-            throw badRequest("账本默认币种无效");
-        }
+        if (!currency.matches(CURRENCY_CODE_PATTERN)) throw badRequest("账本默认币种无效");
 
         var active = (people == null ? List.<LedgerPerson>of() : people).stream()
                 .filter(person -> person.getDeletedAt() == null
@@ -58,11 +58,29 @@ public class AiParsingContextFactory {
         return new AiParsingContext(request.getText(),
                 ledger.getName() == null || ledger.getName().isBlank() ? "当前账本" : ledger.getName().trim(),
                 currency, zone, LocalDate.now(clock.withZone(zone)), candidates,
-                categories(request.getExpenseCategories()), categories(request.getIncomeCategories()));
+                categories(request.getExpenseCategories(), AiCategoryContext.defaults().expenseCategories()),
+                categories(request.getIncomeCategories(), AiCategoryContext.defaults().incomeCategories()),
+                supportedCurrencies(ledger, currency));
     }
 
-    private static List<String> categories(List<String> values) {
-        if (values == null) return List.of();
+    /**
+     * Every currency configured on the ledger is supported, not only CNY plus the base
+     * currency. CNY and the base currency stay first for prompt stability.
+     */
+    private static List<String> supportedCurrencies(Ledger ledger, String currency) {
+        var codes = new LinkedHashSet<String>();
+        codes.add("CNY");
+        codes.add(currency);
+        try {
+            CurrencyRates.effective(ledger).keySet().stream().sorted().forEach(codes::add);
+        } catch (BusinessException exception) {
+            throw badRequest("账本币种配置无效，请先在账本设置中补充汇率");
+        }
+        return List.copyOf(codes);
+    }
+
+    private static List<String> categories(List<String> values, List<String> fallback) {
+        if (values == null) return fallback;
         if (values.size() > 100 || values.stream().anyMatch(value ->
                 value == null || value.isBlank() || codePoints(value.trim()) > 64)) {
             throw badRequest("分类候选格式无效");

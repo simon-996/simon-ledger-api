@@ -13,7 +13,7 @@ class AiSemanticRulesTests {
     private final AiSemanticRules rules = new AiSemanticRules();
 
     @Test
-    void mapsOnlyExactNamesAndRecognizesSelfSeparately() {
+    void mapsExactNamesAndFuzzyCandidatesSeparately() {
         var context = new AiParsingContext("我付了住宿费", "旅行", "CNY",
                 java.time.ZoneId.of("Asia/Shanghai"), LocalDate.of(2026, 10, 5),
                 List.of(new AiParsingContext.PersonCandidate("self", "张三", true),
@@ -23,7 +23,23 @@ class AiSemanticRulesTests {
                 .map(AiParsingContext.PersonCandidate::uuid).toList());
         assertEquals(List.of("other"), rules.match("小张", context).stream()
                 .map(AiParsingContext.PersonCandidate::uuid).toList());
-        assertEquals(List.of(), rules.match("老张", context));
+
+        var fuzzy = rules.matchName("老张", context);
+        assertEquals(List.of("other"), fuzzy.candidates().stream()
+                .map(AiParsingContext.PersonCandidate::uuid).toList());
+        assertTrue(fuzzy.approximate());
+    }
+
+    @Test
+    void matchesHomophonesAcrossLedgerPeople() {
+        var context = new AiParsingContext("张威垫付了住宿", "旅行", "CNY",
+                java.time.ZoneId.of("Asia/Shanghai"), LocalDate.of(2026, 10, 5),
+                List.of(new AiParsingContext.PersonCandidate("p-zhang", "张伟", false)),
+                List.of(), List.of());
+        var match = rules.matchName("张威", context);
+        assertEquals(List.of("p-zhang"), match.candidates().stream()
+                .map(AiParsingContext.PersonCandidate::uuid).toList());
+        assertTrue(match.approximate());
     }
 
     @Test
@@ -36,8 +52,23 @@ class AiSemanticRulesTests {
         assertEquals(null, rules.category("住宿", 1, context));
         assertEquals(LocalDate.of(2026, 10, 4), rules.resolveDay("昨天", context.referenceDate()));
         assertEquals(LocalDate.of(2026, 10, 3), rules.resolveDay("前天", context.referenceDate()));
+        assertEquals(LocalDate.of(2026, 10, 2), rules.resolveDay("大前天", context.referenceDate()));
         assertEquals(LocalDate.of(2026, 10, 3), rules.resolveDay("上周六", context.referenceDate()));
+        assertEquals(LocalDate.of(2026, 10, 7), rules.resolveDay("这周三", context.referenceDate()));
+        assertEquals(LocalDate.of(2026, 10, 7), rules.resolveDay("本周三", context.referenceDate()));
+        assertEquals(LocalDate.of(2026, 9, 30), rules.resolveDay("礼拜三", context.referenceDate()));
+        assertEquals(LocalDate.of(2026, 3, 5), rules.resolveDay("3月5号", context.referenceDate()));
+        assertEquals(LocalDate.of(2026, 10, 5), rules.resolveDay("5号", context.referenceDate()));
         assertEquals(LocalDate.of(2026, 10, 5), rules.resolveDay("2026-10-05", context.referenceDate()));
+    }
+
+    @Test
+    void findsSharedDatesInsideASentencePrefix() {
+        var reference = LocalDate.of(2026, 10, 5);
+        assertTrue(rules.findDay("张三昨天垫付打车30，", reference).isPresent());
+        assertEquals(LocalDate.of(2026, 10, 4),
+                rules.findDay("张三昨天垫付打车30，", reference).orElseThrow());
+        assertFalse(rules.findDay("张三垫付打车30，", reference).isPresent());
     }
 
     @Test

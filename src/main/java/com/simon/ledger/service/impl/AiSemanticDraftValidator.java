@@ -13,12 +13,13 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
-import java.util.Currency;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -34,8 +35,10 @@ public class AiSemanticDraftValidator {
     private static final Pattern NEGATED_PAYMENT = Pattern.compile(
             "(?:没(?:有)?|未(?:曾)?|不(?:是)?|并非)(?:垫|代|先|支)?\\s*$");
     private static final Map<String, List<String>> FOREIGN_CURRENCY_NAMES = Map.ofEntries(
-            Map.entry("USD", List.of("美元", "美金")), Map.entry("EUR", List.of("欧元")),
-            Map.entry("GBP", List.of("英镑")), Map.entry("JPY", List.of("日元", "日币")),
+            Map.entry("USD", List.of("美元", "美金", "美刀", "刀", "$")),
+            Map.entry("EUR", List.of("欧元", "欧", "€")),
+            Map.entry("GBP", List.of("英镑", "镑", "£")),
+            Map.entry("JPY", List.of("日元", "日币", "円")),
             Map.entry("HKD", List.of("港元", "港币")), Map.entry("TWD", List.of("新台币", "台币")),
             Map.entry("MOP", List.of("澳门元", "澳门币")), Map.entry("SGD", List.of("新加坡元", "新币")),
             Map.entry("THB", List.of("泰铢")), Map.entry("MYR", List.of("马来西亚林吉特", "林吉特", "马币")),
@@ -65,16 +68,30 @@ public class AiSemanticDraftValidator {
         AiDraftResp result = new AiDraftResp();
         int sourceCursor = 0;
         for (JsonNode raw : entries) {
-            AiDraftResp.Entry entry = validateEntry(raw, context);
-            int sourceStart = context.text().indexOf(entry.getSourceText(), sourceCursor);
+            String rawSource = requiredText(raw, "sourceText", 1000);
+            int sourceStart = context.text().indexOf(rawSource, sourceCursor);
             if (sourceStart < 0) throw invalid();
-            sourceCursor = sourceStart + entry.getSourceText().length();
+            String sentencePrefix = sentencePrefixBefore(context.text(), sourceStart);
+            AiDraftResp.Entry entry = validateEntry(raw, context, sentencePrefix);
+            sourceCursor = sourceStart + rawSource.length();
             result.getEntries().add(entry);
         }
         return result;
     }
 
-    private AiDraftResp.Entry validateEntry(JsonNode raw, AiParsingContext context) {
+    /** Keeps the shared-context prefix inside the current sentence and a sane length. */
+    private static String sentencePrefixBefore(String text, int offset) {
+        String prefix = text.substring(0, offset);
+        int boundary = -1;
+        for (char marker : new char[]{'。', '！', '？', '；', ';', '\n', '\r'}) {
+            boundary = Math.max(boundary, prefix.lastIndexOf(marker));
+        }
+        String sentence = prefix.substring(boundary + 1);
+        if (sentence.length() > 120) sentence = sentence.substring(sentence.length() - 120);
+        return sentence;
+    }
+
+    private AiDraftResp.Entry validateEntry(JsonNode raw, AiParsingContext context, String sentencePrefix) {
         if (!raw.isObject()) throw invalid();
         AiDraftResp.Entry entry = new AiDraftResp.Entry();
         entry.setSchemaVersion(2);
@@ -107,17 +124,13 @@ public class AiSemanticDraftValidator {
         entry.setAmount(amount.setScale(2));
         entry.getFieldSources().put("amount", "EXPLICIT");
 
-        String currencyCode = requiredText(raw, "currencyCode", 3).toUpperCase(Locale.ROOT);
-        try {
-            Currency.getInstance(currencyCode);
-        } catch (IllegalArgumentException exception) {
-            throw invalid();
-        }
+        String currencyCode = requiredText(raw, "currencyCode", 16).toUpperCase(Locale.ROOT);
+        if (!currencyCode.matches("[A-Z][A-Z0-9]{2,15}")) throw invalid();
         entry.setCurrencyCode(currencyCode);
-        if (!currencyCode.equals("CNY") && !currencyCode.equals(context.currencyCode())) {
+        if (!context.supportedCurrencies().contains(currencyCode)) {
             issue(entry, "currencyCode", "CURRENCY_UNSUPPORTED", currencyCode, List.of());
         }
-        Set<String> mentionedCurrencies = currenciesMentioned(source);
+        Set<String> mentionedCurrencies = currenciesMentioned(source, context);
         if (mentionedCurrencies.size() > 1 || (!mentionedCurrencies.isEmpty()
                 && !mentionedCurrencies.contains(currencyCode))) {
             issue(entry, "currencyCode", "CONFLICTING_FIELDS", currencyCode, List.of());
@@ -138,22 +151,27 @@ public class AiSemanticDraftValidator {
 
         entry.setNote(requiredNullableText(raw, "note", 512));
         if (entry.getNote() != null) entry.getFieldSources().put("note", "SUGGESTED");
-        resolveDate(entry, raw, source, context);
-        resolvePayment(entry, raw, source, type, context);
-        resolveParticipants(entry, raw, source, context);
+        resolveDate(entry, raw, source, context, sentencePrefix);
+        resolvePayment(entry, raw, source, type, context, sentencePrefix);
+        resolveParticipants(entry, raw, source, context, sentencePrefix);
         resolveSplit(entry, raw, source, context);
         return entry;
     }
 
-    private void resolveDate(AiDraftResp.Entry entry, JsonNode raw, String source, AiParsingContext context) {
+    private void resolveDate(AiDraftResp.Entry entry, JsonNode raw, String source, AiParsingContext context,
+                             String sentencePrefix) {
         entry.setReferenceDate(context.referenceDate().toString());
         entry.setReferenceZone(context.zone().getId());
         String expression = requiredNullableText(raw, "dateExpression", 64);
         String happenedAtValue = requiredNullableText(raw, "happenedAt", 40);
         LocalDate day;
         boolean explicit = expression != null;
+        boolean fromContext = false;
+        boolean fromSource = false;
         if (expression != null) {
-            if (!source.contains(expression)) {
+            fromSource = source.contains(expression);
+            fromContext = !fromSource && sentencePrefix.contains(expression);
+            if (!fromSource && !fromContext) {
                 issue(entry, "happenedAt", "DATE_AMBIGUOUS", expression, List.of());
                 return;
             }
@@ -167,16 +185,23 @@ public class AiSemanticDraftValidator {
             issue(entry, "happenedAt", "DATE_AMBIGUOUS", null, List.of());
             return;
         } else {
-            day = context.referenceDate();
+            Optional<LocalDate> shared = rules.findDay(sentencePrefix, context.referenceDate());
+            if (shared.isPresent()) {
+                day = shared.get();
+                fromContext = true;
+            } else {
+                day = context.referenceDate();
+            }
         }
 
         if (day.isAfter(context.referenceDate())) {
             issue(entry, "happenedAt", "DATE_INVALID", expression, List.of());
         }
+        String daySource = fromContext ? "CONTEXT" : explicit ? "EXPLICIT" : "DEFAULT";
         if (happenedAtValue == null) {
             entry.setHappenedAt(day.atStartOfDay());
             entry.setDatePrecision("DAY");
-            entry.getFieldSources().put("happenedAt", explicit ? "EXPLICIT" : "DEFAULT");
+            entry.getFieldSources().put("happenedAt", daySource);
             if (CLOCK_TIME.matcher(source).find() || CHINESE_TIME.matcher(source).find()) {
                 issue(entry, "happenedAt", "DATE_AMBIGUOUS", null, List.of());
             }
@@ -207,7 +232,7 @@ public class AiSemanticDraftValidator {
             }
             entry.setHappenedAt(dateTime);
             entry.setDatePrecision(explicitClock ? "TIME" : "DAY");
-            entry.getFieldSources().put("happenedAt", explicit ? "EXPLICIT" : "DEFAULT");
+            entry.getFieldSources().put("happenedAt", daySource);
         } catch (DateTimeException exception) {
             issue(entry, "happenedAt", "DATE_AMBIGUOUS", happenedAtValue, List.of());
             entry.setHappenedAt(day.atStartOfDay());
@@ -216,7 +241,7 @@ public class AiSemanticDraftValidator {
     }
 
     private void resolvePayment(AiDraftResp.Entry entry, JsonNode raw, String source, int type,
-                                AiParsingContext context) {
+                                AiParsingContext context, String sentencePrefix) {
         String requestedMode = requiredText(raw, "paymentMode", 32);
         if (!List.of("PERSON_PAID", "SHARED_POOL", "UNKNOWN").contains(requestedMode)) throw invalid();
         if (type == 1) {
@@ -230,11 +255,13 @@ public class AiSemanticDraftValidator {
             issue(entry, "paymentMode", "PAYMENT_UNSPECIFIED", null, List.of());
             return;
         }
-        boolean sharedEvidence = rules.hasSharedPoolEvidence(source);
-        boolean paymentEvidence = rules.hasPaymentEvidence(source);
+        // A payer stated once at the start of a sentence applies to later clauses too.
+        String evidence = sentencePrefix + source;
+        boolean sharedEvidence = rules.hasSharedPoolEvidence(evidence);
+        boolean paymentEvidence = rules.hasPaymentEvidence(evidence);
         if (requestedMode.equals("SHARED_POOL")) {
             entry.setPayerPersonUuid(null);
-            if (payerName != null || (paymentEvidence && hasDirectNamedPaymentEvidence(source, context))) {
+            if (payerName != null || (paymentEvidence && hasDirectNamedPaymentEvidence(evidence, context))) {
                 issue(entry, "paymentMode", "CONFLICTING_FIELDS", payerName, List.of());
             } else if (!sharedEvidence) {
                 issue(entry, "paymentMode", "PAYMENT_UNSPECIFIED", null, List.of());
@@ -247,7 +274,7 @@ public class AiSemanticDraftValidator {
         if (sharedEvidence) {
             issue(entry, "paymentMode", "CONFLICTING_FIELDS", payerName, List.of());
         }
-        if (hasMultipleNamedPayers(source, context)) {
+        if (hasMultipleNamedPayers(evidence, context)) {
             entry.setPayerPersonUuid(null);
             issue(entry, "payer", "PAYER_UNSPECIFIED", null, List.of());
             return;
@@ -256,30 +283,33 @@ public class AiSemanticDraftValidator {
             issue(entry, "payer", "PAYER_UNSPECIFIED", null, List.of());
             return;
         }
-        var matches = rules.match(payerName, context);
-        if (matches.size() != 1) {
-            issue(entry, "payer", matches.size() > 1 ? "PERSON_AMBIGUOUS" : "PERSON_NOT_FOUND",
-                    payerName, matches.stream().map(AiParsingContext.PersonCandidate::uuid).toList());
+        var match = rules.matchName(payerName, context);
+        if (match.candidates().size() != 1) {
+            issue(entry, "payer", match.candidates().size() > 1 ? "PERSON_AMBIGUOUS" : "PERSON_NOT_FOUND",
+                    payerName, match.candidates().stream().map(AiParsingContext.PersonCandidate::uuid).toList());
             return;
         }
-        if (!paymentEvidence || !hasPayerEvidence(source, payerName, matches.getFirst(), context)) {
-            issue(entry, "payer", "PAYER_UNSPECIFIED", payerName, matches.stream()
-                    .map(AiParsingContext.PersonCandidate::uuid).toList());
+        var payer = match.candidates().getFirst();
+        addPersonMatch(entry, payerName, "payer", match);
+        if (!paymentEvidence || !hasPayerEvidence(evidence, payerName, payer, context)) {
+            issue(entry, "payer", "PAYER_UNSPECIFIED", payerName,
+                    List.of(payer.uuid()));
             return;
         }
-        entry.setPayerPersonUuid(matches.getFirst().uuid());
+        entry.setPayerPersonUuid(payer.uuid());
         entry.getFieldSources().put("paymentMode", "EXPLICIT");
-        entry.getFieldSources().put("payer", "EXPLICIT");
+        entry.getFieldSources().put("payer", match.approximate() ? "SUGGESTED" : "EXPLICIT");
     }
 
     private void resolveParticipants(AiDraftResp.Entry entry, JsonNode raw, String source,
-                                    AiParsingContext context) {
+                                    AiParsingContext context, String sentencePrefix) {
         String scope = requiredText(raw, "participantScope", 32);
         if (!List.of("ALL", "SPECIFIED", "UNKNOWN").contains(scope)) throw invalid();
         List<String> names = requiredTextList(raw, "personNames", 30, 64);
         List<String> excludedNames = requiredTextList(raw, "excludedPersonNames", 30, 64);
         var selected = new LinkedHashSet<String>();
         boolean allEvidence = rules.hasAllParticipantsEvidence(source);
+        boolean approximate = false;
         if (scope.equals("ALL")) {
             if (!allEvidence) {
                 issue(entry, "participants", "CONFLICTING_FIELDS", null, List.of());
@@ -294,19 +324,24 @@ public class AiSemanticDraftValidator {
                 issue(entry, "participants", "PARTICIPANTS_UNSPECIFIED", null, List.of());
             }
             for (String name : names) {
-                var matches = rules.match(name, context);
-                if (!source.contains(name)) {
-                    issue(entry, "participants", "PERSON_NOT_FOUND", name, matches.stream()
+                var match = rules.matchName(name, context);
+                boolean nameInSource = source.contains(name);
+                boolean nameInPrefix = !nameInSource && sentencePrefix.contains(name);
+                if (!nameInSource && !nameInPrefix) {
+                    issue(entry, "participants", "PERSON_NOT_FOUND", name, match.candidates().stream()
                             .map(AiParsingContext.PersonCandidate::uuid).toList());
-                } else if (matches.size() != 1) {
-                    issue(entry, "participants", matches.size() > 1 ? "PERSON_AMBIGUOUS" : "PERSON_NOT_FOUND",
-                            name, matches.stream().map(AiParsingContext.PersonCandidate::uuid).toList());
+                } else if (match.candidates().size() != 1) {
+                    issue(entry, "participants",
+                            match.candidates().size() > 1 ? "PERSON_AMBIGUOUS" : "PERSON_NOT_FOUND",
+                            name, match.candidates().stream().map(AiParsingContext.PersonCandidate::uuid).toList());
                 } else {
-                    selected.add(matches.getFirst().uuid());
+                    selected.add(match.candidates().getFirst().uuid());
+                    addPersonMatch(entry, name, "participant", match);
+                    approximate |= match.approximate();
                 }
             }
             if (!names.isEmpty() && selected.size() == names.size()) {
-                entry.getFieldSources().put("participants", "EXPLICIT");
+                entry.getFieldSources().put("participants", approximate ? "SUGGESTED" : "EXPLICIT");
             }
         } else {
             issue(entry, "participants", "PARTICIPANTS_UNSPECIFIED", null, List.of());
@@ -319,18 +354,20 @@ public class AiSemanticDraftValidator {
             issue(entry, "excludedParticipants", "CONFLICTING_FIELDS", excludedNames.getFirst(), List.of());
         }
         for (String name : excludedNames) {
-            var matches = rules.match(name, context);
+            var match = rules.matchName(name, context);
             if (!source.contains(name) || !hasExclusionEvidence(source, name)) {
-                issue(entry, "excludedParticipants", "CONFLICTING_FIELDS", name, matches.stream()
+                issue(entry, "excludedParticipants", "CONFLICTING_FIELDS", name, match.candidates().stream()
                         .map(AiParsingContext.PersonCandidate::uuid).toList());
-            } else if (matches.size() != 1) {
-                issue(entry, "excludedParticipants", matches.size() > 1 ? "PERSON_AMBIGUOUS" : "PERSON_NOT_FOUND",
-                        name, matches.stream().map(AiParsingContext.PersonCandidate::uuid).toList());
+            } else if (match.candidates().size() != 1) {
+                issue(entry, "excludedParticipants",
+                        match.candidates().size() > 1 ? "PERSON_AMBIGUOUS" : "PERSON_NOT_FOUND",
+                        name, match.candidates().stream().map(AiParsingContext.PersonCandidate::uuid).toList());
             } else if (names.contains(name)) {
-                issue(entry, "excludedParticipants", "CONFLICTING_FIELDS", name, matches.stream()
+                issue(entry, "excludedParticipants", "CONFLICTING_FIELDS", name, match.candidates().stream()
                         .map(AiParsingContext.PersonCandidate::uuid).toList());
             } else {
-                selected.remove(matches.getFirst().uuid());
+                selected.remove(match.candidates().getFirst().uuid());
+                addPersonMatch(entry, name, "participant", match);
                 entry.getFieldSources().put("excludedParticipants", "EXPLICIT");
             }
         }
@@ -401,7 +438,7 @@ public class AiSemanticDraftValidator {
     private boolean hasPayerEvidence(String source, String payerName,
                                      AiParsingContext.PersonCandidate payer,
                                      AiParsingContext context) {
-        String directName = payerName.equals("我") ? "我" : payer.name();
+        String directName = payerName.equals("我") ? "我" : payerName;
         for (String verb : PAYMENT_VERBS) {
             int verbAt = source.indexOf(verb);
             while (verbAt >= 0) {
@@ -597,16 +634,25 @@ public class AiSemanticDraftValidator {
         return false;
     }
 
-    private static Set<String> currenciesMentioned(String source) {
+    private static Set<String> currenciesMentioned(String source, AiParsingContext context) {
         var mentioned = new LinkedHashSet<String>();
         String upper = source.toUpperCase(Locale.ROOT);
         String domesticSource = source;
         for (var currency : FOREIGN_CURRENCY_NAMES.entrySet()) {
             if (currency.getValue().stream().anyMatch(source::contains)
                     || hasCurrencyCode(upper, currency.getKey())) mentioned.add(currency.getKey());
-            for (String name : currency.getValue()) domesticSource = domesticSource.replace(name, "");
+            for (String name : currency.getValue().stream()
+                    .sorted(Comparator.comparingInt(String::length).reversed()).toList()) {
+                domesticSource = domesticSource.replace(name, "");
+            }
         }
-        if (containsAny(domesticSource, "人民币", "元", "块", "块钱") || hasCurrencyCode(upper, "CNY")) {
+        if (source.contains("¥") || source.contains("￥")) {
+            mentioned.add("JPY".equals(context.currencyCode()) ? "JPY" : "CNY");
+        }
+        for (String code : context.supportedCurrencies()) {
+            if (hasCurrencyCode(upper, code)) mentioned.add(code);
+        }
+        if (containsAny(domesticSource, "人民币", "元", "块", "块钱")) {
             mentioned.add("CNY");
         }
         return mentioned;
@@ -614,6 +660,21 @@ public class AiSemanticDraftValidator {
 
     private static boolean hasCurrencyCode(String source, String code) {
         return Pattern.compile("(?<![A-Z])" + code + "(?![A-Z])").matcher(source).find();
+    }
+
+    private static void addPersonMatch(AiDraftResp.Entry entry, String sourceName, String role,
+                                       AiSemanticRules.NameMatch match) {
+        AiDraftResp.PersonMatch personMatch = new AiDraftResp.PersonMatch();
+        personMatch.setSourceName(sourceName);
+        personMatch.setRole(role);
+        personMatch.setApproximate(match.approximate());
+        personMatch.setCandidatePersonUuids(match.candidates().stream()
+                .map(AiParsingContext.PersonCandidate::uuid).toList());
+        if (match.candidates().size() == 1) {
+            personMatch.setPersonUuid(match.candidates().getFirst().uuid());
+            personMatch.setMatchedName(match.candidates().getFirst().name());
+        }
+        entry.getPersonMatches().add(personMatch);
     }
 
     private static void issue(AiDraftResp.Entry entry, String field, String code,

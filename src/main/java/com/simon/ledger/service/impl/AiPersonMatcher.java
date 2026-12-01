@@ -82,7 +82,7 @@ public class AiPersonMatcher {
         return result.toString();
     }
 
-    private List<Set<String>> sounds(String name) {
+    static List<Set<String>> sounds(String name) {
         HanyuPinyinOutputFormat format = new HanyuPinyinOutputFormat();
         format.setToneType(HanyuPinyinToneType.WITHOUT_TONE);
         format.setVCharType(HanyuPinyinVCharType.WITH_V);
@@ -108,7 +108,7 @@ public class AiPersonMatcher {
         return result;
     }
 
-    private boolean overlaps(List<Set<String>> left, List<Set<String>> right) {
+    static boolean overlaps(List<Set<String>> left, List<Set<String>> right) {
         if (left.isEmpty() || left.size() != right.size()) return false;
         for (int i = 0; i < left.size(); i++) {
             if (Collections.disjoint(left.get(i), right.get(i))) return false;
@@ -116,11 +116,11 @@ public class AiPersonMatcher {
         return true;
     }
 
-    private boolean unambiguous(List<Set<String>> sounds) {
+    static boolean unambiguous(List<Set<String>> sounds) {
         return sounds.stream().allMatch(value -> value.size() == 1);
     }
 
-    private boolean isAbbreviation(String source, String candidate) {
+    static boolean isAbbreviation(String source, String candidate) {
         int[] shortName = source.codePoints().toArray();
         int[] fullName = candidate.codePoints().toArray();
         if (shortName.length == 0 || shortName.length >= fullName.length) return false;
@@ -131,7 +131,7 @@ public class AiPersonMatcher {
         return false;
     }
 
-    private boolean oneEditApart(String left, String right) {
+    static boolean oneEditApart(String left, String right) {
         int[] a = left.codePoints().toArray();
         int[] b = right.codePoints().toArray();
         if (a.length < 2 || b.length < 2) return false;

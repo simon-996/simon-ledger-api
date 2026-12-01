@@ -20,6 +20,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AiParsingContextFactoryTests {
     @Test
@@ -42,6 +43,25 @@ class AiParsingContextFactoryTests {
         assertEquals(List.of("p-zhang"), context.people().stream()
                 .map(AiParsingContext.PersonCandidate::uuid).toList());
         assertFalse(new ObjectMapper().valueToTree(context.providerInput()).toString().contains("p-zhang"));
+    }
+
+    @Test
+    void acceptsCustomCurrencyCodesAndKeepsEveryConfiguredCurrency() {
+        var factory = new AiParsingContextFactory(Clock.fixed(
+                Instant.parse("2026-10-04T18:00:00Z"), ZoneOffset.UTC));
+        var ledger = ledger(5L);
+        ledger.setBaseCurrencyCode("USD");
+        ledger.setExchangeRateToCny(new java.math.BigDecimal("7.20"));
+        ledger.setCurrencyRatesToCny(java.util.Map.of("USDT", new java.math.BigDecimal("0.98")));
+
+        var context = factory.create(ledger, 7L, ZoneId.of("Asia/Shanghai"), request(), List.of());
+
+        assertEquals("USD", context.currencyCode());
+        assertTrue(context.supportedCurrencies().contains("USD"));
+        assertTrue(context.supportedCurrencies().contains("USDT"));
+        assertTrue(context.supportedCurrencies().contains("CNY"));
+        assertEquals("CNY", context.supportedCurrencies().getFirst());
+        assertEquals(List.of("默认", "交通", "购物", "餐饮", "杂费", "娱乐", "居住"), context.expenseCategories());
     }
 
     @Test

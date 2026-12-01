@@ -357,6 +357,86 @@ class AiSemanticDraftValidatorTests {
         assertIssue(validate(inventedSeconds).getEntries().getFirst(), "happenedAt", "DATE_AMBIGUOUS");
     }
 
+    @Test
+    void resolvesPinyinHomophonePayerAsAnApproximateMatch() throws Exception {
+        var raw = entry("张威昨天垫付住宿400，大家都住。");
+        raw.put("dateExpression", "昨天");
+        raw.put("paymentMode", "PERSON_PAID");
+        raw.put("payerName", "张威");
+        raw.put("participantScope", "ALL");
+        var pinyinPeople = List.of(new AiParsingContext.PersonCandidate("p-zhang", "张伟", true),
+                new AiParsingContext.PersonCandidate("p-li", "李四", false));
+        var draft = validate(raw, context(pinyinPeople)).getEntries().getFirst();
+        assertEquals("p-zhang", draft.getPayerPersonUuid());
+        assertEquals("SUGGESTED", draft.getFieldSources().get("payer"));
+        assertTrue(draft.getPersonMatches().stream().anyMatch(match ->
+                match.isApproximate() && "p-zhang".equals(match.getPersonUuid())));
+        assertFalse(draft.getIssues().stream().anyMatch(issue -> issue.field().equals("payer")));
+    }
+
+    @Test
+    void sharesLeadingDateAndPayerAcrossClauses() throws Exception {
+        String text = "张三昨天垫付打车30，吃饭50，只有张三吃。";
+        var first = entry("张三昨天垫付打车30");
+        first.put("amount", "30.00");
+        first.put("amountExpression", "30");
+        first.put("categorySuggestion", "交通");
+        first.put("dateExpression", "昨天");
+        first.put("paymentMode", "PERSON_PAID");
+        first.put("payerName", "张三");
+        first.put("participantScope", "SPECIFIED");
+        first.put("personNames", List.of("张三"));
+
+        var second = entry("吃饭50");
+        second.put("amount", "50.00");
+        second.put("amountExpression", "50");
+        second.put("categorySuggestion", "餐饮");
+        second.put("paymentMode", "PERSON_PAID");
+        second.put("payerName", "张三");
+        second.put("participantScope", "SPECIFIED");
+        second.put("personNames", List.of("张三"));
+
+        var sharedContext = new AiParsingContext(text, "旅行", "CNY",
+                ZoneId.of("Asia/Shanghai"), LocalDate.of(2026, 10, 5), context().people(),
+                List.of("居住", "交通", "餐饮"), List.of("工资"));
+        var draft = validator.validate(
+                mapper.writeValueAsString(Map.of("entries", List.of(first, second))), sharedContext);
+        assertEquals(2, draft.getEntries().size());
+        for (var item : draft.getEntries()) {
+            assertEquals(LocalDate.of(2026, 10, 4).atStartOfDay(), item.getHappenedAt());
+            assertEquals("p-zhang", item.getPayerPersonUuid());
+            assertEquals(List.of("p-zhang"), item.getPersonUuids());
+            assertTrue(item.getIssues().isEmpty(), item.getIssues().toString());
+        }
+        assertEquals("CONTEXT", draft.getEntries().get(1).getFieldSources().get("happenedAt"));
+    }
+
+    @Test
+    void acceptsSpokenAmountsAndCustomLedgerCurrencies() throws Exception {
+        var spoken = entry("张三昨天垫付打车两百五，大家都坐。");
+        spoken.put("amount", "250.00");
+        spoken.put("amountExpression", "两百五");
+        spoken.put("dateExpression", "昨天");
+        spoken.put("paymentMode", "PERSON_PAID");
+        spoken.put("payerName", "张三");
+        spoken.put("participantScope", "ALL");
+        var spokenDraft = validate(spoken).getEntries().getFirst();
+        assertEquals(new java.math.BigDecimal("250.00"), spokenDraft.getAmount());
+
+        var custom = entry("住宿400USDT，张三垫付，大家住。");
+        custom.put("currencyCode", "USDT");
+        custom.put("paymentMode", "PERSON_PAID");
+        custom.put("payerName", "张三");
+        custom.put("participantScope", "ALL");
+        var base = context();
+        var customLedger = new AiParsingContext(base.text(), base.ledgerName(), "USDT", base.zone(),
+                base.referenceDate(), base.people(), base.expenseCategories(), base.incomeCategories(),
+                List.of("CNY", "USDT", "USD"));
+        var customDraft = validate(custom, customLedger).getEntries().getFirst();
+        assertEquals("USDT", customDraft.getCurrencyCode());
+        assertFalse(customDraft.getIssues().stream().anyMatch(issue -> issue.field().equals("currencyCode")));
+    }
+
     private AiDraftResp validate(Map<String, Object> entry) throws Exception {
         return validate(entry, context());
     }
