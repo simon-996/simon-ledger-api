@@ -24,6 +24,8 @@ import com.simon.ledger.dto.resp.PersonResp;
 import com.simon.ledger.dto.resp.VersionMutationResp;
 import com.simon.ledger.entity.Ledger;
 import com.simon.ledger.entity.LedgerMember;
+import com.simon.ledger.entity.LedgerTransaction;
+import com.simon.ledger.mapper.LedgerTransactionMapper;
 import com.simon.ledger.entity.UserAccount;
 import com.simon.ledger.mapper.LedgerMapper;
 import com.simon.ledger.mapper.LedgerMemberMapper;
@@ -35,6 +37,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.List;
@@ -50,6 +53,7 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
 
     private final LedgerMemberMapper ledgerMemberMapper;
     private final UserAccountMapper userAccountMapper;
+    private final LedgerTransactionMapper ledgerTransactionMapper;
     private final ChangeLogService changeLogService;
     private final PersonService personService;
 
@@ -149,7 +153,11 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
 
         String name = req.getName().trim();
         String currencyCode = CurrencyRates.code(req.getBaseCurrencyCode());
-        var rates = CurrencyRates.merge(CurrencyRates.effective(ledger), req.getCurrencyRatesToCny(), currencyCode, req.getExchangeRateToCny());
+        Map<String, BigDecimal> previousRates = CurrencyRates.effective(ledger);
+        var rates = req.getCurrencyRatesToCny() == null
+                ? CurrencyRates.merge(previousRates, null, currencyCode, req.getExchangeRateToCny())
+                : CurrencyRates.merge(Map.of(), req.getCurrencyRatesToCny(), currencyCode, req.getExchangeRateToCny());
+        requireNoReferencedCurrencyRemoved(ledger.getId(), previousRates, rates);
         LocalDateTime updatedAt = LocalDateTime.now();
         int nextVersion = req.getVersion() + 1;
         int affected = baseMapper.update(null, Wrappers.<Ledger>lambdaUpdate()
@@ -222,7 +230,11 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
 
         String name = req.getName().trim();
         String currencyCode = CurrencyRates.code(req.getBaseCurrencyCode());
-        var rates = CurrencyRates.merge(CurrencyRates.effective(ledger), req.getCurrencyRatesToCny(), currencyCode, req.getExchangeRateToCny());
+        Map<String, BigDecimal> previousRates = CurrencyRates.effective(ledger);
+        var rates = req.getCurrencyRatesToCny() == null
+                ? CurrencyRates.merge(previousRates, null, currencyCode, req.getExchangeRateToCny())
+                : CurrencyRates.merge(Map.of(), req.getCurrencyRatesToCny(), currencyCode, req.getExchangeRateToCny());
+        requireNoReferencedCurrencyRemoved(ledger.getId(), previousRates, rates);
         LocalDateTime updatedAt = LocalDateTime.now();
         int nextVersion = req.getVersion() + 1;
         int affected = baseMapper.update(null, Wrappers.<Ledger>lambdaUpdate()
@@ -357,6 +369,26 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
         return member;
+    }
+
+    private void requireNoReferencedCurrencyRemoved(
+            Long ledgerId,
+            Map<String, BigDecimal> previousRates,
+            Map<String, BigDecimal> nextRates
+    ) {
+        for (String currencyCode : previousRates.keySet()) {
+            if ("CNY".equals(currencyCode) || nextRates.containsKey(currencyCode)) {
+                continue;
+            }
+            long activeTransactions = ledgerTransactionMapper.selectCount(
+                    Wrappers.<LedgerTransaction>lambdaQuery()
+                            .eq(LedgerTransaction::getLedgerId, ledgerId)
+                            .eq(LedgerTransaction::getCurrencyCode, currencyCode)
+                            .isNull(LedgerTransaction::getDeletedAt));
+            if (activeTransactions > 0) {
+                throw new BusinessException(ErrorCode.BAD_REQUEST, "该币种已有流水记录，无法移除");
+            }
+        }
     }
 
     private LedgerMember requireActiveMemberForUpdate(Long ledgerId, Long userId) {

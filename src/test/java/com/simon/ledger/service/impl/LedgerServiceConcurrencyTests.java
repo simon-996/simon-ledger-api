@@ -17,9 +17,11 @@ import com.simon.ledger.dto.resp.MemberResp;
 import com.simon.ledger.dto.resp.VersionMutationResp;
 import com.simon.ledger.entity.Ledger;
 import com.simon.ledger.entity.LedgerMember;
+import com.simon.ledger.entity.LedgerTransaction;
 import com.simon.ledger.entity.UserAccount;
 import com.simon.ledger.mapper.LedgerMapper;
 import com.simon.ledger.mapper.LedgerMemberMapper;
+import com.simon.ledger.mapper.LedgerTransactionMapper;
 import com.simon.ledger.mapper.UserAccountMapper;
 import com.simon.ledger.service.ChangeLogService;
 import com.simon.ledger.service.PersonService;
@@ -62,6 +64,7 @@ class LedgerServiceConcurrencyTests {
 
     @Mock private LedgerMapper ledgerMapper;
     @Mock private LedgerMemberMapper memberMapper;
+    @Mock private LedgerTransactionMapper transactionMapper;
     @Mock private UserAccountMapper userMapper;
     @Mock private ChangeLogService changeLogService;
     @Mock private PersonService personService;
@@ -72,8 +75,9 @@ class LedgerServiceConcurrencyTests {
     void setUp() {
         initializeLambdaMetadata(Ledger.class);
         initializeLambdaMetadata(LedgerMember.class);
+        initializeLambdaMetadata(LedgerTransaction.class);
         initializeLambdaMetadata(UserAccount.class);
-        service = new LedgerServiceImpl(memberMapper, userMapper, changeLogService, personService);
+        service = new LedgerServiceImpl(memberMapper, userMapper, transactionMapper, changeLogService, personService);
         ReflectionTestUtils.setField(service, "baseMapper", ledgerMapper);
     }
 
@@ -125,6 +129,43 @@ class LedgerServiceConcurrencyTests {
         verifyLedgerUpdate("deleted_at IS NULL", 2, 3);
         verify(ledgerMapper, never()).updateById(any(Ledger.class));
         verify(changeLogService).record(11L, "ledger", "ledger-uuid", "update", 7L);
+    }
+
+    @Test
+    void removingCurrencyWithActiveTransactionsIsRejected() {
+        Ledger ledger = ledger(2, null);
+        ledger.setCurrencyRatesToCny(java.util.Map.of(
+                "USD", new BigDecimal("7.25"), "THB", new BigDecimal("0.20")));
+        LedgerMember owner = member("owner", 5, null);
+        stubLedgerAndMember(ledger, owner);
+        when(transactionMapper.selectCount(any())).thenReturn(1L);
+        LedgerUpdateReq request = updateReq(2);
+        request.setCurrencyRatesToCny(java.util.Map.of("USD", new BigDecimal("7.25")));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> loggedIn(() -> service.update("ledger-uuid", request)));
+
+        assertEquals("该币种已有流水记录，无法移除", error.getMessage());
+        verify(ledgerMapper, never()).update(any(), any());
+    }
+
+    @Test
+    void removingUnreferencedCurrencyIsAllowed() {
+        Ledger ledger = ledger(2, null);
+        ledger.setCurrencyRatesToCny(java.util.Map.of(
+                "USD", new BigDecimal("7.25"), "THB", new BigDecimal("0.20")));
+        LedgerMember owner = member("owner", 5, null);
+        stubLedgerAndMember(ledger, owner);
+        when(transactionMapper.selectCount(any())).thenReturn(0L);
+        when(ledgerMapper.update(isNull(), any())).thenReturn(1);
+        stubSnapshotMembers(owner);
+        LedgerUpdateReq request = updateReq(2);
+        request.setCurrencyRatesToCny(java.util.Map.of("USD", new BigDecimal("7.25")));
+
+        LedgerResp response = loggedIn(() -> service.update("ledger-uuid", request));
+
+        assertFalse(response.getCurrencyRatesToCny().containsKey("THB"));
+        assertEquals(new BigDecimal("7.25"), response.getCurrencyRatesToCny().get("USD"));
     }
 
     @Test
