@@ -30,7 +30,7 @@ public class RestExceptionHandler {
 
     @ExceptionHandler(BusinessException.class)
     public ResponseEntity<Result<?>> businessExceptionHandler(BusinessException e) {
-        log.warn("business exception code={}", e.getErrorCode());
+        log.warn("business exception code={} message={}", e.getErrorCode(), e.getMessage());
         if (e.getErrorCode() == ErrorCode.SUCCESS) {
             return response(ErrorCode.SYSTEM_ERROR, ErrorCode.SYSTEM_ERROR.getMessage(), null);
         }
