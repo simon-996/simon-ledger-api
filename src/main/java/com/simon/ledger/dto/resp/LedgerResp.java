@@ -20,6 +20,8 @@ public class LedgerResp {
 
     private Map<String, BigDecimal> currencyRatesToCny;
 
+    private Map<String, List<String>> customCategories;
+
     private Integer version;
 
     private String role;

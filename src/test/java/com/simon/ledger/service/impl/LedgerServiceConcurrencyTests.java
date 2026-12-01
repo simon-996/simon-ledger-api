@@ -522,8 +522,8 @@ class LedgerServiceConcurrencyTests {
         assertEquals(remote, conflict.getRemoteVersion());
         assertEquals(deleted, conflict.getRemoteDeleted());
         LedgerResp snapshot = assertInstanceOf(LedgerResp.class, conflict.getRemoteSnapshot());
-        assertEquals(Set.of("uuid", "name", "baseCurrencyCode", "exchangeRateToCny", "currencyRatesToCny", "version", "role",
-                        "memberCount", "members", "createdAt", "updatedAt"),
+        assertEquals(Set.of("uuid", "name", "baseCurrencyCode", "exchangeRateToCny", "currencyRatesToCny", "customCategories",
+                        "version", "role", "memberCount", "members", "createdAt", "updatedAt"),
                 java.util.Arrays.stream(LedgerResp.class.getDeclaredFields()).map(java.lang.reflect.Field::getName)
                         .collect(java.util.stream.Collectors.toSet()));
         assertEquals("ledger-uuid", snapshot.getUuid());

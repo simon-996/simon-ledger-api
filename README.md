@@ -50,11 +50,17 @@ sql/
   005_add_transaction_operation_uniqueness.sql
   006_anonymize_deleted_accounts.sql
   007_add_ai_bookkeeping_access.sql
+  008_add_currency_rates_to_cny.sql
+  009_add_transaction_date_precision.sql
+  010_add_transaction_split_mode.sql
+  011_add_ledger_categories.sql
 ```
 
 部署账号永久删除接口前，先在目标数据库执行 `sql/006_anonymize_deleted_accounts.sql`。它将 `ledger_transaction.created_by_user_id` 和 `ledger_change_log.operator_user_id` 改为可空，以便保留共享历史流水而移除原账号，并创建短期的会话撤销重试队列表。迁移与新版 API 必须先于新版后台上线。
 
 部署 AI 记账前，先在目标数据库执行 `sql/007_add_ai_bookkeeping_access.sql`，现有及新账号默认无权使用。密钥只在 API 服务器部署环境中设置：`DEEPSEEK_API_KEY`、`TENCENT_ASR_SECRET_ID`、`TENCENT_ASR_SECRET_KEY`；小票 OCR 可单独设置 `TENCENT_OCR_SECRET_ID`、`TENCENT_OCR_SECRET_KEY`，未设置时复用 ASR 的腾讯云密钥。可选 `DEEPSEEK_MODEL`，默认为 `deepseek-flash`。请使用部署平台的 Secret/环境变量管理与轮换功能；不要写入配置文件、Git、后台页面或 Flutter 构建参数。缺少 DeepSeek 密钥时文字、语音及图片能力均不可用；缺少腾讯密钥时语音与图片能力不可用。测试不调用付费供应商。
+
+部署共享自定义分类前，先在目标数据库执行 `sql/011_add_ledger_categories.sql`；它只新增可空的 `ledger.custom_categories` JSON 列，旧账本读取为无自定义分类。分类列表随账本 `PUT` 更新并参与乐观锁版本，最多各 50 个、每个名称最多 24 个字符；删除分类只影响后续选择，不改写历史流水的分类文本。
 
 AI 调用使用 Redis 按上海自然日限额，默认每用户每日各 30 次文字解析和语音转写、全局各 1000 次，另设每用户每日 10 次小票图片识别、全局 200 次，可通过 `ledger.ai.daily-user-limit`、`ledger.ai.daily-global-limit`、`ledger.ai.daily-image-user-limit`、`ledger.ai.daily-image-global-limit` 配置。Redis 不可用时请求拒绝而不放行。语音接受 AAC/M4A、OGG Opus、MP3 或 16 kHz 单声道 16-bit PCM，最长 60 秒且请求体不超过 2 MB。小票图片仅支持 JPG/PNG，请求体超过 3 MB 时返回 413；图片只在请求内存中交给腾讯 OCR，随后使用 OCR 文本走现有语义 v2 管道，不落盘、不写对象存储、不记录 Base64 或识别原文日志。文字最多 1000 个 Unicode 字符，一次最多返回 10 条草稿。真实设备的麦克风、相机与相册权限提示须在发布前另行验收。
 
@@ -180,7 +186,7 @@ simon-ledger: <token>
 src/main/resources/application-prod.yml.example
 ```
 
-全新数据库直接执行当前 `001_init_schema.sql`（Fresh 001），其中已经包含流水付款人字段、五类实体的 `version` 字段和流水 `clientOperationId` 的 active-only 唯一键；随后必须依次执行 `003_add_admin_console.sql`、`006_anonymize_deleted_accounts.sql`、`007_add_ai_bookkeeping_access.sql`、`008_add_currency_rates_to_cny.sql`、`009_add_transaction_date_precision.sql`。即使不启用 AI，当前实体查询也依赖 007 的授权列；008 的汇率和审计列同样是新版 API 的基本结构。不要再对这类全新结构执行 `002`、`004` 或 `005`，否则会重复添加已有字段或索引。
+全新数据库直接执行当前 `001_init_schema.sql`（Fresh 001），其中已经包含流水付款人字段、五类实体的 `version` 字段和流水 `clientOperationId` 的 active-only 唯一键；随后必须依次执行 `003_add_admin_console.sql`、`006_anonymize_deleted_accounts.sql`、`007_add_ai_bookkeeping_access.sql`、`008_add_currency_rates_to_cny.sql`、`009_add_transaction_date_precision.sql`、`010_add_transaction_split_mode.sql`、`011_add_ledger_categories.sql`。即使不启用 AI，当前实体查询也依赖 007 的授权列；008 的汇率和审计列、010 的分摊方式、011 的共享分类同样是新版 API 的基本结构。不要再对这类全新结构执行 `002`、`004` 或 `005`，否则会重复添加已有字段或索引。
 
 历史数据库只执行尚未应用的增量脚本，并严格按编号顺序升级：
 
@@ -193,6 +199,8 @@ sql/006_anonymize_deleted_accounts.sql
 sql/007_add_ai_bookkeeping_access.sql
 sql/008_add_currency_rates_to_cny.sql
 sql/009_add_transaction_date_precision.sql
+sql/010_add_transaction_split_mode.sql
+sql/011_add_ledger_categories.sql
 ```
 
 `009_add_transaction_date_precision.sql` 只新增 `date_precision`，已有行默认 `TIME`，不重写 `happened_at`。升级前建议先运行只读审计 `sql/audit_bookkeeping_legacy_rows.sql`，检查超长备注、未来日期、未配置币种、非法流水币种代码等历史异常值；新写入会拒绝未来日期和账本未配置币种，但历史异常行只修改备注等未变化字段时仍可保存。
@@ -296,6 +304,8 @@ curl -i -X OPTIONS 'https://ledger-api.simon996.com/api/admin/auth/login' \
 ## 手动币种汇率与统计
 
 账本请求和响应新增 `currencyRatesToCny`，例如 `{ "CNY": 1, "USD": 7, "EUR": 8 }`，表示一单位该币种可兑换多少人民币。`exchangeRateToCny` 继续表示当前 `baseCurrencyCode` 的汇率，并覆盖映射中的同名键。更新合并已有映射并保留旧基础币种汇率；CNY 永远为 1；旧 CNY 账本中非 1 的兼容汇率在迁移和读取时归一为 1，账本及邀请响应的兼容汇率也返回 1，新写入仍拒绝非 1 的 CNY 汇率。映射最多 32 项，代码兼容标准三字母及原有的 3–16 位字母数字代码（首位为字母，统一转为大写，例如 `USDT`），汇率至少 `0.00000001`，最多 10 位整数、8 位小数；错误或缺失汇率会返回 400，请先维护汇率，不使用 1:1 替代。
+
+账本请求和响应新增 `customCategories`：`{ "expense": ["门票", "伴手礼"], "income": ["退款"] }`。该列表按账本共享给所有成员并沿用同一 `version` 乐观锁；未携带时更新保留原列表，读取旧账本返回两个空数组。每个类型最多 50 项，名称去首尾空格、去重、最长 24 字符，未知类型或超限返回 400；历史流水的 `category` 文本不会因分类重命名或删除而改写。
 
 流水始终保留原币金额。三个统计接口统一返回 `currencyCode: "CNY"`；每笔先按最新映射换算并以 HALF_UP 量化到两位小数，再合计。人员分摊按最小单位分配，余数依 `personUuid` 字典序分配，确保每笔金额守恒。金额入口拒绝超过 16 位整数或 2 位小数的值。
 

@@ -7,9 +7,11 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.CurrencyRates;
 import com.simon.ledger.config.mybatis.CurrencyRatesTypeHandler;
+import com.simon.ledger.common.LedgerCategories;
 import com.simon.ledger.common.LedgerRoles;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.common.exception.VersionConflictException;
+import com.simon.ledger.config.mybatis.CustomCategoriesTypeHandler;
 import com.simon.ledger.dto.req.LedgerCreateReq;
 import com.simon.ledger.dto.req.LedgerCreateWithPeopleReq;
 import com.simon.ledger.dto.req.LedgerUpdateReq;
@@ -93,6 +95,7 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
         ledger.setBaseCurrencyCode(CurrencyRates.code(req.getBaseCurrencyCode()));
         ledger.setExchangeRateToCny(req.getExchangeRateToCny());
         ledger.setCurrencyRatesToCny(CurrencyRates.merge(Map.of(), req.getCurrencyRatesToCny(), ledger.getBaseCurrencyCode(), req.getExchangeRateToCny()));
+        ledger.setCustomCategories(LedgerCategories.sanitize(req.getCustomCategories()));
         ledger.setOwnerUserId(userId);
         save(ledger);
 
@@ -117,6 +120,7 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
         ledgerReq.setBaseCurrencyCode(req.getBaseCurrencyCode());
         ledgerReq.setExchangeRateToCny(req.getExchangeRateToCny());
         ledgerReq.setCurrencyRatesToCny(req.getCurrencyRatesToCny());
+        ledgerReq.setCustomCategories(req.getCustomCategories());
 
         LedgerResp ledger = create(ledgerReq);
         List<PersonResp> people = (req.getPeople() == null ? List.<PersonCreateReq>of() : req.getPeople())
@@ -158,6 +162,9 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
                 ? CurrencyRates.merge(previousRates, null, currencyCode, req.getExchangeRateToCny())
                 : CurrencyRates.merge(Map.of(), req.getCurrencyRatesToCny(), currencyCode, req.getExchangeRateToCny());
         requireNoReferencedCurrencyRemoved(ledger.getId(), previousRates, rates);
+        Map<String, List<String>> categories = req.getCustomCategories() == null
+                ? LedgerCategories.effective(ledger.getCustomCategories())
+                : LedgerCategories.sanitize(req.getCustomCategories());
         LocalDateTime updatedAt = LocalDateTime.now();
         int nextVersion = req.getVersion() + 1;
         int affected = baseMapper.update(null, Wrappers.<Ledger>lambdaUpdate()
@@ -168,6 +175,7 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
                 .set(Ledger::getBaseCurrencyCode, currencyCode)
                 .set(Ledger::getExchangeRateToCny, req.getExchangeRateToCny())
                 .set(Ledger::getCurrencyRatesToCny, CurrencyRatesTypeHandler.toJson(rates))
+                .set(Ledger::getCustomCategories, CustomCategoriesTypeHandler.toJson(categories))
                 .set(Ledger::getVersion, nextVersion)
                 .set(Ledger::getUpdatedAt, updatedAt));
         if (affected == 0) {
@@ -177,6 +185,7 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
         ledger.setBaseCurrencyCode(currencyCode);
         ledger.setExchangeRateToCny(req.getExchangeRateToCny());
         ledger.setCurrencyRatesToCny(rates);
+        ledger.setCustomCategories(categories);
         ledger.setVersion(nextVersion);
         ledger.setUpdatedAt(updatedAt);
         changeLogService.record(ledger.getId(), "ledger", ledger.getUuid(), "update", userId);
@@ -487,6 +496,7 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
         resp.setBaseCurrencyCode(ledger.getBaseCurrencyCode());
         resp.setExchangeRateToCny(CurrencyRates.baseRateToCny(ledger));
         resp.setCurrencyRatesToCny(CurrencyRates.effective(ledger));
+        resp.setCustomCategories(LedgerCategories.effective(ledger.getCustomCategories()));
         resp.setVersion(ledger.getVersion());
         resp.setRole(role);
         resp.setMemberCount(members.size());

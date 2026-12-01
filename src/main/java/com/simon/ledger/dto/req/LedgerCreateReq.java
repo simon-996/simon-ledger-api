@@ -7,6 +7,7 @@ import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.Map;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.Pattern;
@@ -30,4 +31,7 @@ public class LedgerCreateReq {
 
     @Size(max = 32, message = "最多 32 个币种汇率")
     private Map<String, BigDecimal> currencyRatesToCny;
+
+    @Size(max = 2, message = "自定义分类类型不正确")
+    private Map<String, List<String>> customCategories;
 }

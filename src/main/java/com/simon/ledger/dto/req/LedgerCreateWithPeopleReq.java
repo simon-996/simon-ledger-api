@@ -33,6 +33,9 @@ public class LedgerCreateWithPeopleReq {
     @Size(max = 32, message = "最多 32 个币种汇率")
     private Map<String, BigDecimal> currencyRatesToCny;
 
+    @Size(max = 2, message = "自定义分类类型不正确")
+    private Map<String, List<String>> customCategories;
+
     @Valid
     @Size(max = 100, message = "账本人员不能超过 100 个")
     private List<PersonCreateReq> people;

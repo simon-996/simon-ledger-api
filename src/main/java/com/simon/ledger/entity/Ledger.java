@@ -10,7 +10,9 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.util.Map;
 import com.simon.ledger.config.mybatis.CurrencyRatesTypeHandler;
+import com.simon.ledger.config.mybatis.CustomCategoriesTypeHandler;
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Data
 @TableName(value = "ledger", autoResultMap = true)
@@ -29,6 +31,9 @@ public class Ledger {
 
     @TableField(typeHandler = CurrencyRatesTypeHandler.class)
     private Map<String, BigDecimal> currencyRatesToCny;
+
+    @TableField(typeHandler = CustomCategoriesTypeHandler.class)
+    private Map<String, List<String>> customCategories;
 
     private Long ownerUserId;
 

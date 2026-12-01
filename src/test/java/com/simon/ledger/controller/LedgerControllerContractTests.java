@@ -17,6 +17,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.math.BigDecimal;
+import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 
 import static org.mockito.ArgumentMatchers.any;
@@ -24,6 +26,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import org.mockito.ArgumentCaptor;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -69,6 +73,33 @@ class LedgerControllerContractTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"Ledger\",\"baseCurrencyCode\":\"CNY\",\"exchangeRateToCny\":1}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void customCategoriesRoundTripThroughTheUpdateContract() throws Exception {
+        LedgerResp response = new LedgerResp();
+        response.setUuid("ledger-uuid");
+        response.setVersion(3);
+        response.setCustomCategories(Map.of(
+                "expense", List.of("门票", "伴手礼"),
+                "income", List.of("退款")));
+        when(ledgerService.update(eq("ledger-uuid"), any())).thenReturn(response);
+
+        String body = """
+                {"version":2,"name":"Ledger","baseCurrencyCode":"CNY","exchangeRateToCny":1,
+                 "customCategories":{"expense":["门票","伴手礼"],"income":["退款"]}}
+                """;
+        mvc.perform(put("/api/ledgers/ledger-uuid")
+                        .header("Idempotency-Key", "categories-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.customCategories.expense[0]").value("门票"))
+                .andExpect(jsonPath("$.data.customCategories.income[0]").value("退款"));
+
+        ArgumentCaptor<LedgerUpdateReq> request = ArgumentCaptor.forClass(LedgerUpdateReq.class);
+        verify(ledgerService).update(eq("ledger-uuid"), request.capture());
+        assertEquals(List.of("门票", "伴手礼"), request.getValue().getCustomCategories().get("expense"));
     }
 
     @Test
