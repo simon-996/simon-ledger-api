@@ -32,6 +32,11 @@ springdoc:
     enabled: false
 
 ledger:
+  auth:
+    # 仅当直连来源属于下列可信代理时才采信 X-Real-IP / X-Forwarded-For。
+    # 若 API 运行在 Docker 容器中并由宿主机 Nginx 反代，请务必填入 Nginx / Docker 网桥网段（如 172.16.0.0/12），
+    # 否则所有用户会共用代理 IP 的限流配额。也可通过环境变量 LEDGER_AUTH_TRUSTED_PROXIES 注入。
+    trusted-proxies: ${LEDGER_AUTH_TRUSTED_PROXIES:127.0.0.1/32,::1/128}
   ai:
     daily-user-limit: 30
     daily-global-limit: 1000
