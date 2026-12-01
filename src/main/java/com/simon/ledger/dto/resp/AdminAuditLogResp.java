@@ -25,5 +25,7 @@ public class AdminAuditLogResp {
 
     private String level;
 
+    private String ipAddress;
+
     private LocalDateTime createdAt;
 }

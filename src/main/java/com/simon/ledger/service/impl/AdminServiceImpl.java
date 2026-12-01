@@ -268,7 +268,11 @@ public class AdminServiceImpl extends ServiceImpl<AdminUserMapper, AdminUser> im
                 .isNull(Ledger::getDeletedAt)));
         resp.setJoinedCount(ledgerMemberMapper.selectCount(Wrappers.<LedgerMember>lambdaQuery()
                 .eq(LedgerMember::getUserId, user.getId())
-                .isNull(LedgerMember::getDeletedAt)));
+                .ne(LedgerMember::getRole, "owner")
+                .eq(LedgerMember::getStatus, 1)
+                .isNull(LedgerMember::getDeletedAt)
+                .exists("SELECT 1 FROM ledger l WHERE l.id = ledger_member.ledger_id "
+                        + "AND l.deleted_at IS NULL")));
         resp.setCreatedAt(user.getCreatedAt());
         resp.setUpdatedAt(user.getUpdatedAt());
         return resp;
@@ -305,6 +309,7 @@ public class AdminServiceImpl extends ServiceImpl<AdminUserMapper, AdminUser> im
         resp.setNewValue(log.getNewValue());
         resp.setTarget(StringUtils.hasText(log.getDetail()) ? log.getDetail() : log.getTargetType());
         resp.setLevel("info");
+        resp.setIpAddress(log.getIpAddress());
         resp.setCreatedAt(log.getCreatedAt());
         return resp;
     }
