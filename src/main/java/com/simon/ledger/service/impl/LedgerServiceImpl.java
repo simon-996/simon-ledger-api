@@ -149,8 +149,9 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
         Ledger ledger = requireLedgerForMutation(ledgerUuid);
         LedgerMember member = requireActiveMemberForUpdate(ledger.getId(), userId);
         boolean canManage = LedgerRoles.canManageLedger(member.getRole());
-        if (ledger.getDeletedAt() != null || !ledger.getVersion().equals(req.getVersion())) {
-            throw ledgerConflict(ledger, member.getRole(), req.getVersion());
+        boolean canEditCategories = LedgerRoles.canCreateTransaction(member.getRole());
+        if (!canManage && !canEditCategories) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
         }
 
         String name = req.getName().trim();
@@ -159,8 +160,13 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
         var rates = req.getCurrencyRatesToCny() == null
                 ? CurrencyRates.merge(previousRates, null, currencyCode, req.getExchangeRateToCny())
                 : CurrencyRates.merge(Map.of(), req.getCurrencyRatesToCny(), currencyCode, req.getExchangeRateToCny());
-        if (!canManage && !isCategoriesOnlyUpdate(ledger, req, name, currencyCode, previousRates, rates)) {
+        if (ledger.getDeletedAt() == null
+                && !canManage
+                && !isCategoriesOnlyUpdate(ledger, req, name, currencyCode, previousRates, rates)) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        if (ledger.getDeletedAt() != null || !ledger.getVersion().equals(req.getVersion())) {
+            throw ledgerConflict(ledger, member.getRole(), req.getVersion());
         }
         requireNoReferencedCurrencyRemoved(ledger.getId(), previousRates, rates);
         Map<String, List<String>> categories = req.getCustomCategories() == null

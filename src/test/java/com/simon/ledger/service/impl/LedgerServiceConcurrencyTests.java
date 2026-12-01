@@ -169,6 +169,56 @@ class LedgerServiceConcurrencyTests {
     }
 
     @Test
+    void viewerCannotUpdateSharedCategories() {
+        Ledger ledger = ledger(2, null);
+        LedgerMember viewer = member("viewer", 5, null);
+        stubLedgerAndMember(ledger, viewer);
+
+        LedgerUpdateReq req = new LedgerUpdateReq();
+        req.setVersion(2);
+        req.setName("Old ledger");
+        req.setBaseCurrencyCode("CNY");
+        req.setExchangeRateToCny(BigDecimal.ONE);
+        req.setCustomCategories(java.util.Map.of("expense", List.of("门票")));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> loggedIn(() -> service.update("ledger-uuid", req)));
+
+        assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+        verify(ledgerMapper, never()).update(any(), any());
+    }
+
+    @Test
+    void viewerWithStaleVersionGetsForbiddenNotConflict() {
+        Ledger ledger = ledger(2, null);
+        LedgerMember viewer = member("viewer", 5, null);
+        stubLedgerAndMember(ledger, viewer);
+        LedgerUpdateReq req = updateReq(1);
+        req.setCustomCategories(java.util.Map.of("expense", List.of("门票")));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> loggedIn(() -> service.update("ledger-uuid", req)));
+
+        assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+        verify(ledgerMapper, never()).update(any(), any());
+    }
+
+    @Test
+    void editorRenamingWithStaleVersionGetsForbiddenNotConflict() {
+        Ledger ledger = ledger(2, null);
+        LedgerMember editor = member("editor", 5, null);
+        stubLedgerAndMember(ledger, editor);
+        LedgerUpdateReq req = updateReq(1);
+        req.setCustomCategories(java.util.Map.of("expense", List.of("门票")));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> loggedIn(() -> service.update("ledger-uuid", req)));
+
+        assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+        verify(ledgerMapper, never()).update(any(), any());
+    }
+
+    @Test
     void removingCurrencyWithActiveTransactionsIsRejected() {
         Ledger ledger = ledger(2, null);
         ledger.setCurrencyRatesToCny(java.util.Map.of(
