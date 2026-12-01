@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.dto.resp.CurrencyReferenceResp;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -38,6 +39,7 @@ public class CurrencyReferenceService {
     private final Duration timeout;
     private final String source;
 
+    @Autowired
     public CurrencyReferenceService(
             StringRedisTemplate redis,
             ObjectMapper objectMapper,
