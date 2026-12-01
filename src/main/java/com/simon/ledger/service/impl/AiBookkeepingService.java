@@ -33,14 +33,19 @@ public class AiBookkeepingService {
         if (limiter.killSwitchEnabled()) {
             return new AiCapabilityResp(false, false, "AI 记账临时维护中");
         }
+        final AiBookkeepingAccess.Context context;
         try {
-            access.requireAllowed(ledgerUuid);
+            context = access.requireAllowed(ledgerUuid);
         } catch (BusinessException exception) {
             return new AiCapabilityResp(false, false, "未授权或没有账本记账权限");
         }
         boolean text = config.textAvailable();
         boolean voice = text && config.voiceAvailable();
-        return new AiCapabilityResp(text, voice, text ? null : "AI 服务尚未配置");
+        AiUsageLimiter.Limits limits = limiter.remaining(context.user().getId());
+        return new AiCapabilityResp(text, voice, text ? null : "AI 服务尚未配置",
+                text ? limits.parseRemaining() : 0,
+                voice ? limits.transcribeRemaining() : 0,
+                limits.dailyLimit());
     }
 
     public AiDraftResp parse(String ledgerUuid, AiParseReq request) {
@@ -70,16 +75,26 @@ public class AiBookkeepingService {
             AiCategoryContext categories = new AiCategoryContext(request.getExpenseCategories(), request.getIncomeCategories());
             try (var permit = limiter.acquire(context.user().getId())) {
                 limiter.consume("parse", context.user().getId());
-                String result = provider.parse(request.getText(), zone, context.ledger().getBaseCurrencyCode(), categories,
-                        activePeople.stream().map(LedgerPerson::getName).toList());
-                return validator.validate(result, context.ledger(), context.user().getId(), zone,
-                        activePeople, categories);
+                try {
+                    String result = provider.parse(request.getText(), zone, context.ledger().getBaseCurrencyCode(), categories,
+                            activePeople.stream().map(LedgerPerson::getName).toList());
+                    return validator.validate(result, context.ledger(), context.user().getId(), zone,
+                            activePeople, categories);
+                } catch (RuntimeException exception) {
+                    limiter.refund("parse", context.user().getId());
+                    throw exception;
+                }
             }
         }
         var parsingContext = contextFactory.create(context.ledger(), context.user().getId(), zone, request, activePeople);
         try (var permit = limiter.acquire(context.user().getId())) {
             limiter.consume("parse", context.user().getId());
-            return semanticValidator.validate(provider.parse(parsingContext), parsingContext);
+            try {
+                return semanticValidator.validate(provider.parse(parsingContext), parsingContext);
+            } catch (RuntimeException exception) {
+                limiter.refund("parse", context.user().getId());
+                throw exception;
+            }
         }
     }
 }

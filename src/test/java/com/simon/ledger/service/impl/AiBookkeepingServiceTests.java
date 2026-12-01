@@ -111,6 +111,36 @@ class AiBookkeepingServiceTests {
     }
 
     @Test
+    void providerFailureRefundsTheConsumedParseQuota() {
+        var permit = mock(AiUsageLimiter.Permit.class);
+        when(limiter.acquire(7L)).thenReturn(permit);
+        when(access.requireAllowed("ledger-1")).thenReturn(context());
+        when(people.selectList(any())).thenReturn(List.of());
+        when(provider.parse(any(String.class), any(), any(), any(), any()))
+                .thenThrow(new com.simon.ledger.common.exception.BusinessException(
+                        com.simon.ledger.common.ErrorCode.SYSTEM_ERROR, "AI 超时"));
+        AiBookkeepingService service = service(new AiParsingContextFactory());
+        assertThrows(com.simon.ledger.common.exception.BusinessException.class,
+                () -> service.parse("ledger-1", validRequest()));
+        verify(limiter).consume("parse", 7L);
+        verify(limiter).refund("parse", 7L);
+        verify(permit).close();
+    }
+
+    @Test
+    void capabilityExposesRemainingQuotaForTheSignedInUser() {
+        when(limiter.killSwitchEnabled()).thenReturn(false);
+        when(access.requireAllowed("ledger-1")).thenReturn(context());
+        when(limiter.remaining(7L)).thenReturn(new AiUsageLimiter.Limits(28, 30, 30));
+        var capability = service(new AiParsingContextFactory()).capability("ledger-1");
+        assertEquals(true, capability.textAvailable());
+        assertEquals(false, capability.voiceAvailable());
+        assertEquals(28, capability.remainingParse());
+        assertEquals(0, capability.remainingTranscribe());
+        assertEquals(30, capability.dailyLimit());
+    }
+
+    @Test
     void rejectsUnsupportedVersionWithoutConsumingQuotaOrCallingProvider() {
         when(access.requireAllowed("ledger-1")).thenReturn(context());
         var service = service(new AiParsingContextFactory());

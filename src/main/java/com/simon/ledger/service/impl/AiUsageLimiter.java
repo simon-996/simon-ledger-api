@@ -23,8 +23,13 @@ public class AiUsageLimiter {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final String KILL_SWITCH_KEY = "ai:kill-switch";
     private static final DefaultRedisScript<Long> INCREMENT = new DefaultRedisScript<>(
-            "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]); end; "
-                    + "if n>tonumber(ARGV[2]) then return 0 else return 1 end", Long.class);
+            "local n=tonumber(redis.call('GET',KEYS[1]) or '0'); "
+                    + "if n>=tonumber(ARGV[2]) then return 0 end; "
+                    + "n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]); end; "
+                    + "return 1", Long.class);
+    private static final DefaultRedisScript<Long> DECREMENT = new DefaultRedisScript<>(
+            "local n=tonumber(redis.call('GET',KEYS[1]) or '0'); "
+                    + "if n>0 then redis.call('DECR',KEYS[1]) end; return 1", Long.class);
     private final StringRedisTemplate redis;
     private final int perUserLimit;
     private final int globalLimit;
@@ -66,14 +71,51 @@ public class AiUsageLimiter {
     }
 
     public void consume(String operation, Long userId) {
-        if (!"parse".equals(operation) && !"transcribe".equals(operation)) {
-            throw new IllegalArgumentException("Unknown AI operation");
-        }
+        validateOperation(operation);
         String day = LocalDate.now(ZONE).format(DateTimeFormatter.BASIC_ISO_DATE);
-        long ttl = Math.max(60, Duration.between(ZonedDateTime.now(ZONE),
-                LocalDate.now(ZONE).plusDays(1).atStartOfDay(ZONE)).getSeconds() + 60);
-        check("ai:" + operation + ":" + day + ":user:" + userId, ttl, perUserLimit);
-        check("ai:" + operation + ":" + day + ":global", ttl, globalLimit);
+        long ttl = ttlSeconds();
+        String userKey = userKey(operation, day, userId);
+        if (!increment(userKey, ttl, perUserLimit)) {
+            throw limitReached();
+        }
+        if (!increment(globalKey(operation, day), ttl, globalLimit)) {
+            decrement(userKey);
+            throw limitReached();
+        }
+    }
+
+    /**
+     * Refunds one successful charge after the upstream provider or the draft
+     * validator failed. Both counters are decremented atomically and never
+     * below zero; a refund failure must not hide the original provider error.
+     */
+    public void refund(String operation, Long userId) {
+        validateOperation(operation);
+        String day = LocalDate.now(ZONE).format(DateTimeFormatter.BASIC_ISO_DATE);
+        decrement(userKey(operation, day, userId));
+        decrement(globalKey(operation, day));
+    }
+
+    public Limits remaining(Long userId) {
+        String day = LocalDate.now(ZONE).format(DateTimeFormatter.BASIC_ISO_DATE);
+        try {
+            long parseUser = readLong(userKey("parse", day, userId));
+            long parseGlobal = readLong(globalKey("parse", day));
+            long transcribeUser = readLong(userKey("transcribe", day, userId));
+            long transcribeGlobal = readLong(globalKey("transcribe", day));
+            return new Limits(
+                    remainingFor(parseUser, parseGlobal),
+                    remainingFor(transcribeUser, transcribeGlobal),
+                    perUserLimit);
+        } catch (RuntimeException exception) {
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "AI 配额读取失败，请稍后重试");
+        }
+    }
+
+    private int remainingFor(long userUsed, long globalUsed) {
+        long userRemaining = Math.max(0, perUserLimit - userUsed);
+        long globalRemaining = Math.max(0, globalLimit - globalUsed);
+        return (int) Math.min(userRemaining, globalRemaining);
     }
 
     public boolean killSwitchEnabled() {
@@ -140,7 +182,29 @@ public class AiUsageLimiter {
                         Map<Long, long[]> userCounts) {
     }
 
-    private void check(String key, long ttl, int max) {
+    public record Limits(int parseRemaining, int transcribeRemaining, int dailyLimit) {
+    }
+
+    private void validateOperation(String operation) {
+        if (!"parse".equals(operation) && !"transcribe".equals(operation)) {
+            throw new IllegalArgumentException("Unknown AI operation");
+        }
+    }
+
+    private String userKey(String operation, String day, Long userId) {
+        return "ai:" + operation + ":" + day + ":user:" + userId;
+    }
+
+    private String globalKey(String operation, String day) {
+        return "ai:" + operation + ":" + day + ":global";
+    }
+
+    private long ttlSeconds() {
+        return Math.max(60, Duration.between(ZonedDateTime.now(ZONE),
+                LocalDate.now(ZONE).plusDays(1).atStartOfDay(ZONE)).getSeconds() + 60);
+    }
+
+    private boolean increment(String key, long ttl, int max) {
         final Long result;
         try {
             result = redis.execute(INCREMENT, List.of(key), Long.toString(ttl), Integer.toString(max));
@@ -150,8 +214,18 @@ public class AiUsageLimiter {
         if (result == null) {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "AI 服务暂不可用，请稍后重试");
         }
-        if (result == 0L) {
-            throw new BusinessException(ErrorCode.FORBIDDEN, "今日 AI 记账次数已用完");
+        return result == 1L;
+    }
+
+    private void decrement(String key) {
+        try {
+            redis.execute(DECREMENT, List.of(key));
+        } catch (RuntimeException ignored) {
+            // A failed refund must not mask the original provider or validation error.
         }
+    }
+
+    private BusinessException limitReached() {
+        return new BusinessException(ErrorCode.FORBIDDEN, "今日 AI 记账次数已用完");
     }
 }

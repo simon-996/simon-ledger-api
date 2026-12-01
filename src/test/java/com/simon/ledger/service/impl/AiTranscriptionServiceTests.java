@@ -31,9 +31,9 @@ class AiTranscriptionServiceTests {
         var unlimited = new java.io.InputStream() { @Override public int read() { read.incrementAndGet(); return 0; } };
         assertEquals(ErrorCode.BAD_REQUEST, assertThrows(BusinessException.class,
                 () -> service.transcribeStream("ledger-1", unlimited, -1)).getErrorCode());
-        assertEquals(AiTranscriptionService.MAX_PCM_BYTES + 1, read.get());
+        assertEquals(AiTranscriptionService.MAX_AUDIO_BYTES + 1, read.get());
         var neverRead = mock(java.io.InputStream.class);
-        assertThrows(BusinessException.class, () -> service.transcribeStream("ledger-1", neverRead, AiTranscriptionService.MAX_PCM_BYTES + 1));
+        assertThrows(BusinessException.class, () -> service.transcribeStream("ledger-1", neverRead, AiTranscriptionService.MAX_AUDIO_BYTES + 1));
         verifyNoInteractions(neverRead, client);
     }
 
@@ -68,7 +68,7 @@ class AiTranscriptionServiceTests {
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
         var calls = new java.util.concurrent.atomic.AtomicInteger();
-        when(client.transcribe(any())).thenAnswer(call -> {
+        when(client.transcribe(any(), any())).thenAnswer(call -> {
             if (calls.incrementAndGet() == 1) {
                 entered.countDown();
                 if (!release.await(5, java.util.concurrent.TimeUnit.SECONDS)) throw new AssertionError("provider barrier timed out");
@@ -120,10 +120,43 @@ class AiTranscriptionServiceTests {
         user.setId(7L);
         when(access.requireAllowed("ledger-1"))
                 .thenReturn(new AiBookkeepingAccess.Context(user, null, null));
-        when(client.transcribe(any(byte[].class))).thenReturn("早餐花了十八元");
+        when(client.transcribe(any(byte[].class), any())).thenReturn("早餐花了十八元");
         AiTranscriptionService service = new AiTranscriptionService(access, limiter, client, configured);
         assertEquals("早餐花了十八元", service.transcribe("ledger-1", new byte[32000]).text());
         verify(limiter).consume("transcribe", 7L);
+    }
+
+    @Test
+    void compressedAudioUsesTheDeclaredProviderFormat() {
+        UserAccount user = new UserAccount();
+        user.setId(7L);
+        when(access.requireAllowed("ledger-1"))
+                .thenReturn(new AiBookkeepingAccess.Context(user, null, null));
+        when(client.transcribe(any(byte[].class), eq("aac"))).thenReturn("打车四十二元");
+        AiTranscriptionService service = new AiTranscriptionService(access, limiter, client, configured);
+        byte[] aac = new byte[64000];
+        aac[0] = 0x01;
+        assertEquals("打车四十二元",
+                service.transcribe("ledger-1", aac, AiTranscriptionService.AudioFormat.AAC).text());
+        verify(limiter).consume("transcribe", 7L);
+        verify(limiter, never()).refund(any(), any());
+    }
+
+    @Test
+    void providerFailureRefundsTheChargedRequest() {
+        UserAccount user = new UserAccount();
+        user.setId(7L);
+        when(access.requireAllowed("ledger-1"))
+                .thenReturn(new AiBookkeepingAccess.Context(user, null, null));
+        when(client.transcribe(any(byte[].class), eq("ogg-opus")))
+                .thenThrow(new BusinessException(ErrorCode.SYSTEM_ERROR, "语音识别暂不可用"));
+        AiTranscriptionService service = new AiTranscriptionService(access, limiter, client, configured);
+        byte[] ogg = new byte[64000];
+        ogg[0] = 'O'; ogg[1] = 'g'; ogg[2] = 'g'; ogg[3] = 'S';
+        assertEquals(ErrorCode.SYSTEM_ERROR, assertThrows(BusinessException.class,
+                () -> service.transcribe("ledger-1", ogg, AiTranscriptionService.AudioFormat.OGG_OPUS))
+                .getErrorCode());
+        verify(limiter).refund("transcribe", 7L);
     }
 
     @Test

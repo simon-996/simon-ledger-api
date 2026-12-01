@@ -22,6 +22,10 @@ public class TencentSpeechClient {
     private final AiProviderConfig config;
 
     public String transcribe(byte[] pcm) {
+        return transcribe(pcm, "pcm");
+    }
+
+    public String transcribe(byte[] audio, String voiceFormat) {
         if (!config.voiceAvailable()) {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "语音记账尚未配置");
         }
@@ -35,10 +39,10 @@ public class TencentSpeechClient {
                     config.tencentSecretId(), config.tencentSecretKey()), "ap-shanghai", profile);
             SentenceRecognitionRequest request = new SentenceRecognitionRequest();
             request.setSourceType(1L);
-            request.setVoiceFormat("pcm");
+            request.setVoiceFormat(voiceFormat);
             request.setEngSerViceType("16k_zh");
-            request.setData(Base64.getEncoder().encodeToString(pcm));
-            request.setDataLen((long) pcm.length);
+            request.setData(Base64.getEncoder().encodeToString(audio));
+            request.setDataLen((long) audio.length);
             String result = client.SentenceRecognition(request).getResult();
             if (result == null || result.isBlank()) {
                 throw unavailable();
