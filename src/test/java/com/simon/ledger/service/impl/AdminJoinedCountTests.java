@@ -53,7 +53,8 @@ class AdminJoinedCountTests {
                     LedgerMember.class);
         }
         service = new AdminServiceImpl(operationLogMapper, userAccountMapper, ledgerMapper,
-                ledgerMemberMapper, null, null, null, null, null, null, null);
+                ledgerMemberMapper, null, null, null, null, null, null, null,
+                new com.simon.ledger.common.ClientIpResolver("127.0.0.1/32"));
         ReflectionTestUtils.setField(service, "baseMapper", adminUserMapper);
     }
 

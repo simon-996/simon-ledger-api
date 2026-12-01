@@ -271,6 +271,8 @@ ssh root@simon996.com 'chmod +x /apps/simon_ledger/scripts/deploy_api.sh && bash
 
 数据库迁移不能靠回滚容器撤销。升级 008 前停止旧 API、备份并检查迁移状态，再对数据库执行一次 008，随后发布新版 API；本仓库不会自动连接或升级生产数据库。回退应用前确认它能兼容新增结构。迁移会将旧版遗留的 `response_code=-1` 标为失效并保留幂等键，避免不确定业务结果被重做。
 
+登录/注册/后台登录限流默认只信任来自 `127.0.0.1/32`、`::1/128` 的 `X-Real-IP` / `X-Forwarded-For`；直连或来自其他地址的伪造头会被忽略，统一按 TCP 对端地址计数。若反向代理不是回环地址（例如 Docker 网桥），必须在 API 环境文件中显式设置 `LEDGER_AUTH_TRUSTED_PROXIES`（逗号分隔的 IPv4 CIDR 或 IPv6 `/128`），否则所有用户会共用代理地址的限流桶；不要在 API 端口直接暴露公网时放宽该列表。
+
 ## 生产跨域配置
 
 管理后台 `https://ladmin.simon996.com` 请求 API `https://ledger-api.simon996.com` 时，API 必须允许后台的 Origin。生产配置示例：

@@ -1,5 +1,6 @@
 package com.simon.ledger.service.impl;
 
+import com.simon.ledger.common.ClientIpResolver;
 import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.exception.BusinessException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -28,17 +29,20 @@ public class AuthRateLimiter {
             Long.class);
 
     private final StringRedisTemplate redis;
+    private final ClientIpResolver clientIpResolver;
     private final int loginPerMinute;
     private final int registerPerMinute;
     private final int adminLoginPerMinute;
 
     public AuthRateLimiter(
             StringRedisTemplate redis,
+            ClientIpResolver clientIpResolver,
             @Value("${ledger.auth.login-per-minute:10}") int loginPerMinute,
             @Value("${ledger.auth.register-per-minute:5}") int registerPerMinute,
             @Value("${ledger.auth.admin-login-per-minute:10}") int adminLoginPerMinute
     ) {
         this.redis = redis;
+        this.clientIpResolver = clientIpResolver;
         this.loginPerMinute = loginPerMinute;
         this.registerPerMinute = registerPerMinute;
         this.adminLoginPerMinute = adminLoginPerMinute;
@@ -78,16 +82,7 @@ public class AuthRateLimiter {
     }
 
     private String clientIp(HttpServletRequest request) {
-        if (request == null) return "unknown";
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",", 2)[0].trim();
-        }
-        String realIp = request.getHeader("X-Real-IP");
-        if (realIp != null && !realIp.isBlank()) {
-            return realIp.trim();
-        }
-        return request.getRemoteAddr() == null ? "unknown" : request.getRemoteAddr();
+        return clientIpResolver.resolve(request);
     }
 
     private String digest(String account) {

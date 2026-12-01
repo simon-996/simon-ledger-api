@@ -8,6 +8,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.simon.ledger.common.ClientIpResolver;
 import com.simon.ledger.common.ErrorCode;
 import com.simon.ledger.common.exception.BusinessException;
 import com.simon.ledger.dto.req.AdminLoginReq;
@@ -78,6 +79,7 @@ public class AdminServiceImpl extends ServiceImpl<AdminUserMapper, AdminUser> im
     private final StringRedisTemplate redisTemplate;
     private final AiUsageLimiter aiUsageLimiter;
     private final AiProviderConfig aiProviderConfig;
+    private final ClientIpResolver clientIpResolver;
 
     @Override
     public AdminLoginResp login(AdminLoginReq req) {
@@ -446,11 +448,7 @@ public class AdminServiceImpl extends ServiceImpl<AdminUserMapper, AdminUser> im
             return null;
         }
         HttpServletRequest request = attributes.getRequest();
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (StringUtils.hasText(forwarded)) {
-            return forwarded.split(",")[0].trim();
-        }
-        return request.getRemoteAddr();
+        return clientIpResolver.resolve(request);
     }
 
     private AdminSystemHealthResp.Item apiHealth() {

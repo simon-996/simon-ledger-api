@@ -37,7 +37,8 @@ class AdminAiAccessServiceTests {
             com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(new org.apache.ibatis.builder.MapperBuilderAssistant(new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""), UserAccount.class);
 
         service = new AdminServiceImpl(operationLogMapper, userAccountMapper, null, null,
-                null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null,
+                new com.simon.ledger.common.ClientIpResolver("127.0.0.1/32"));
         ReflectionTestUtils.setField(service, "baseMapper", adminUserMapper);
     }
 
