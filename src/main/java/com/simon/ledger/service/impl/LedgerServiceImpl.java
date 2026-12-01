@@ -148,9 +148,7 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
         Long userId = StpUtil.getLoginIdAsLong();
         Ledger ledger = requireLedgerForMutation(ledgerUuid);
         LedgerMember member = requireActiveMemberForUpdate(ledger.getId(), userId);
-        if (!LedgerRoles.canManageLedger(member.getRole())) {
-            throw new BusinessException(ErrorCode.FORBIDDEN);
-        }
+        boolean canManage = LedgerRoles.canManageLedger(member.getRole());
         if (ledger.getDeletedAt() != null || !ledger.getVersion().equals(req.getVersion())) {
             throw ledgerConflict(ledger, member.getRole(), req.getVersion());
         }
@@ -161,6 +159,9 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
         var rates = req.getCurrencyRatesToCny() == null
                 ? CurrencyRates.merge(previousRates, null, currencyCode, req.getExchangeRateToCny())
                 : CurrencyRates.merge(Map.of(), req.getCurrencyRatesToCny(), currencyCode, req.getExchangeRateToCny());
+        if (!canManage && !isCategoriesOnlyUpdate(ledger, req, name, currencyCode, previousRates, rates)) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
         requireNoReferencedCurrencyRemoved(ledger.getId(), previousRates, rates);
         Map<String, List<String>> categories = req.getCustomCategories() == null
                 ? LedgerCategories.effective(ledger.getCustomCategories())
@@ -190,6 +191,29 @@ public class LedgerServiceImpl extends ServiceImpl<LedgerMapper, Ledger> impleme
         ledger.setUpdatedAt(updatedAt);
         changeLogService.record(ledger.getId(), "ledger", ledger.getUuid(), "update", userId);
         return toResp(ledger, member.getRole(), membersMap(List.of(ledger.getId())).getOrDefault(ledger.getId(), List.of()));
+    }
+
+    private boolean isCategoriesOnlyUpdate(
+            Ledger ledger,
+            LedgerUpdateReq req,
+            String normalizedName,
+            String normalizedCurrency,
+            Map<String, BigDecimal> previousRates,
+            Map<String, BigDecimal> nextRates
+    ) {
+        if (req.getCustomCategories() == null) return false;
+        if (!normalizedName.equals(ledger.getName())) return false;
+        if (!normalizedCurrency.equals(CurrencyRates.code(ledger.getBaseCurrencyCode()))) return false;
+        if (req.getExchangeRateToCny().compareTo(ledger.getExchangeRateToCny()) != 0) return false;
+        if (!previousRates.keySet().equals(nextRates.keySet())) return false;
+        for (String code : previousRates.keySet()) {
+            BigDecimal previous = previousRates.get(code);
+            BigDecimal next = nextRates.get(code);
+            if (previous == null ? next != null : next == null || previous.compareTo(next) != 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override

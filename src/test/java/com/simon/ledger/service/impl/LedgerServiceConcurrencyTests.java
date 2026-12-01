@@ -132,6 +132,43 @@ class LedgerServiceConcurrencyTests {
     }
 
     @Test
+    void editorCanUpdateSharedCategoriesWithoutRenamingLedger() {
+        Ledger ledger = ledger(2, null);
+        LedgerMember editor = member("editor", 5, null);
+        stubLedgerAndMember(ledger, editor);
+        when(ledgerMapper.update(isNull(), any())).thenReturn(1);
+        stubSnapshotMembers(editor);
+
+        LedgerUpdateReq req = new LedgerUpdateReq();
+        req.setVersion(2);
+        req.setName("Old ledger");
+        req.setBaseCurrencyCode("CNY");
+        req.setExchangeRateToCny(BigDecimal.ONE);
+        req.setCustomCategories(java.util.Map.of("expense", List.of("门票", "拉面")));
+
+        LedgerResp response = loggedIn(() -> service.update("ledger-uuid", req));
+
+        assertEquals(3, response.getVersion());
+        assertEquals(List.of("门票", "拉面"), response.getCustomCategories().get("expense"));
+        assertEquals("Old ledger", response.getName());
+    }
+
+    @Test
+    void editorCannotRenameOrChangeCurrency() {
+        Ledger ledger = ledger(2, null);
+        LedgerMember editor = member("editor", 5, null);
+        stubLedgerAndMember(ledger, editor);
+        LedgerUpdateReq req = updateReq(2);
+        req.setCustomCategories(java.util.Map.of("expense", List.of("门票")));
+
+        BusinessException error = assertThrows(BusinessException.class,
+                () -> loggedIn(() -> service.update("ledger-uuid", req)));
+
+        assertEquals(ErrorCode.FORBIDDEN, error.getErrorCode());
+        verify(ledgerMapper, never()).update(any(), any());
+    }
+
+    @Test
     void removingCurrencyWithActiveTransactionsIsRejected() {
         Ledger ledger = ledger(2, null);
         ledger.setCurrencyRatesToCny(java.util.Map.of(
