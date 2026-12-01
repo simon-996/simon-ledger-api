@@ -54,9 +54,9 @@ sql/
 
 部署账号永久删除接口前，先在目标数据库执行 `sql/006_anonymize_deleted_accounts.sql`。它将 `ledger_transaction.created_by_user_id` 和 `ledger_change_log.operator_user_id` 改为可空，以便保留共享历史流水而移除原账号，并创建短期的会话撤销重试队列表。迁移与新版 API 必须先于新版后台上线。
 
-部署 AI 记账前，先在目标数据库执行 `sql/007_add_ai_bookkeeping_access.sql`，现有及新账号默认无权使用。密钥只在 API 服务器部署环境中设置：`DEEPSEEK_API_KEY`、`TENCENT_ASR_SECRET_ID`、`TENCENT_ASR_SECRET_KEY`。可选 `DEEPSEEK_MODEL`，默认为 `deepseek-flash`。请使用部署平台的 Secret/环境变量管理与轮换功能；不要写入配置文件、Git、后台页面或 Flutter 构建参数。缺少 DeepSeek 密钥时文字及语音能力均不可用；缺少腾讯密钥时仅语音能力不可用。测试不调用付费供应商。
+部署 AI 记账前，先在目标数据库执行 `sql/007_add_ai_bookkeeping_access.sql`，现有及新账号默认无权使用。密钥只在 API 服务器部署环境中设置：`DEEPSEEK_API_KEY`、`TENCENT_ASR_SECRET_ID`、`TENCENT_ASR_SECRET_KEY`；小票 OCR 可单独设置 `TENCENT_OCR_SECRET_ID`、`TENCENT_OCR_SECRET_KEY`，未设置时复用 ASR 的腾讯云密钥。可选 `DEEPSEEK_MODEL`，默认为 `deepseek-flash`。请使用部署平台的 Secret/环境变量管理与轮换功能；不要写入配置文件、Git、后台页面或 Flutter 构建参数。缺少 DeepSeek 密钥时文字、语音及图片能力均不可用；缺少腾讯密钥时语音与图片能力不可用。测试不调用付费供应商。
 
-AI 调用使用 Redis 按上海自然日限额，默认每用户每日各 30 次文字解析和语音转写、全局各 1000 次，可通过 `ledger.ai.daily-user-limit` 与 `ledger.ai.daily-global-limit` 配置。Redis 不可用时请求拒绝而不放行。语音仅接受 16 kHz、单声道、16-bit PCM；最长 60 秒，Base64 后不超过 3 MB；音频仅在请求内存中使用，不上传对象存储。文字最多 1000 个 Unicode 字符，一次最多返回 10 条草稿。真实设备的麦克风权限提示与录音格式须在发布前另行验收。
+AI 调用使用 Redis 按上海自然日限额，默认每用户每日各 30 次文字解析和语音转写、全局各 1000 次，另设每用户每日 10 次小票图片识别、全局 200 次，可通过 `ledger.ai.daily-user-limit`、`ledger.ai.daily-global-limit`、`ledger.ai.daily-image-user-limit`、`ledger.ai.daily-image-global-limit` 配置。Redis 不可用时请求拒绝而不放行。语音接受 AAC/M4A、OGG Opus、MP3 或 16 kHz 单声道 16-bit PCM，最长 60 秒且请求体不超过 2 MB。小票图片仅支持 JPG/PNG，请求体超过 3 MB 时返回 413；图片只在请求内存中交给腾讯 OCR，随后使用 OCR 文本走现有语义 v2 管道，不落盘、不写对象存储、不记录 Base64 或识别原文日志。文字最多 1000 个 Unicode 字符，一次最多返回 10 条草稿。真实设备的麦克风、相机与相册权限提示须在发布前另行验收。
 
 ## 主要接口
 
@@ -250,7 +250,7 @@ docker run --rm -p 18080:18080 \
 
 服务器部署脚本为 `scripts/deploy-server.sh`，读取 `/apps/simon_ledger/app.tar.gz`，并通过 `--env-file` 将 `/apps/simon_ledger/secrets/api.env` 加载到新容器。可用 `ENV_FILE` 指定其他私有环境文件。环境文件缺失、打包文件缺失、日志目录不可写或镜像构建失败时，脚本会在停止现有容器前退出。部署压缩包仍使用根目录 `Dockerfile` 和 `app.jar`，服务器构建显式传入 `--build-arg APP_JAR=app.jar`；仓库直接构建默认读取 `target/app.jar`。
 
-在环境文件中配置 `DEEPSEEK_API_KEY`、`TENCENT_ASR_SECRET_ID`、`TENCENT_ASR_SECRET_KEY`，可选配置 `DEEPSEEK_MODEL`。私有目录权限设为 `700`，环境文件权限设为 `600`。应用以 uid `10001` 运行，部署前确保 `/apps/simon_ledger/logs` 由该 uid 可写（例如由服务器管理员设置该目录所有权）；镜像将 `/app/logs` 链接到持久化 `/logs`，发布脚本会在停止旧容器前实测挂载目录写权限。真实密钥由每个部署环境单独维护；`*.env` 已加入 Git 忽略规则。
+在环境文件中配置 `DEEPSEEK_API_KEY`、`TENCENT_ASR_SECRET_ID`、`TENCENT_ASR_SECRET_KEY`；如需独立的 OCR 账号，再配置 `TENCENT_OCR_SECRET_ID`、`TENCENT_OCR_SECRET_KEY`，否则 OCR 复用 ASR 密钥。可选配置 `DEEPSEEK_MODEL`。私有目录权限设为 `700`，环境文件权限设为 `600`。应用以 uid `10001` 运行，部署前确保 `/apps/simon_ledger/logs` 由该 uid 可写（例如由服务器管理员设置该目录所有权）；镜像将 `/app/logs` 链接到持久化 `/logs`，发布脚本会在停止旧容器前实测挂载目录写权限。真实密钥由每个部署环境单独维护；`*.env` 已加入 Git 忽略规则。
 
 构建并上传新 `app.tar.gz` 后，安装并执行服务器脚本：
 

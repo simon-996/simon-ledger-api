@@ -26,6 +26,7 @@ class RestExceptionHandlerTests {
     @Test
     void businessErrorsUseTheirHttpStatus() {
         assertStatus(ErrorCode.BAD_REQUEST, 400);
+        assertStatus(ErrorCode.PAYLOAD_TOO_LARGE, 413);
         assertStatus(ErrorCode.UNAUTHORIZED, 401);
         assertStatus(ErrorCode.FORBIDDEN, 403);
         assertStatus(ErrorCode.NOT_FOUND, 404);

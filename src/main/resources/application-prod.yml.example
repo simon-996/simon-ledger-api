@@ -35,8 +35,11 @@ ledger:
   ai:
     daily-user-limit: 30
     daily-global-limit: 1000
+    daily-image-user-limit: 10
+    daily-image-global-limit: 200
   # AI provider credentials are read only from server environment variables:
   # DEEPSEEK_API_KEY, TENCENT_ASR_SECRET_ID, TENCENT_ASR_SECRET_KEY.
-  # Leave their values out of this file.
+  # TENCENT_OCR_SECRET_ID / TENCENT_OCR_SECRET_KEY are optional and fall back
+  # to the ASR credentials when omitted. Leave their values out of this file.
   web:
     allowed-origin-patterns: https://ledger.simon996.com,https://admin-ledger.simon996.com,https://ladmin.simon996.com

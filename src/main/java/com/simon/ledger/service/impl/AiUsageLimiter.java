@@ -33,6 +33,8 @@ public class AiUsageLimiter {
     private final StringRedisTemplate redis;
     private final int perUserLimit;
     private final int globalLimit;
+    @Value("${ledger.ai.daily-image-user-limit:10}") private int imageUserLimit = 10;
+    @Value("${ledger.ai.daily-image-global-limit:200}") private int imageGlobalLimit = 200;
     @Value("${ledger.ai.concurrent-user-limit:1}") private int concurrentUserLimit = 1;
     @Value("${ledger.ai.concurrent-instance-limit:4}") private int concurrentInstanceLimit = 4;
     private final java.util.Map<Long, Integer> activeUsers = new java.util.HashMap<>();
@@ -75,10 +77,10 @@ public class AiUsageLimiter {
         String day = LocalDate.now(ZONE).format(DateTimeFormatter.BASIC_ISO_DATE);
         long ttl = ttlSeconds();
         String userKey = userKey(operation, day, userId);
-        if (!increment(userKey, ttl, perUserLimit)) {
+        if (!increment(userKey, ttl, perOperationUserLimit(operation))) {
             throw limitReached();
         }
-        if (!increment(globalKey(operation, day), ttl, globalLimit)) {
+        if (!increment(globalKey(operation, day), ttl, perOperationGlobalLimit(operation))) {
             decrement(userKey);
             throw limitReached();
         }
@@ -103,17 +105,21 @@ public class AiUsageLimiter {
             long parseGlobal = readLong(globalKey("parse", day));
             long transcribeUser = readLong(userKey("transcribe", day, userId));
             long transcribeGlobal = readLong(globalKey("transcribe", day));
+            long imageUser = readLong(userKey("image", day, userId));
+            long imageGlobal = readLong(globalKey("image", day));
             return new Limits(
-                    remainingFor(parseUser, parseGlobal),
-                    remainingFor(transcribeUser, transcribeGlobal),
-                    perUserLimit);
+                    remainingFor(parseUser, parseGlobal, perUserLimit, globalLimit),
+                    remainingFor(transcribeUser, transcribeGlobal, perUserLimit, globalLimit),
+                    remainingFor(imageUser, imageGlobal, imageUserLimit, imageGlobalLimit),
+                    perUserLimit,
+                    imageUserLimit);
         } catch (RuntimeException exception) {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "AI 配额读取失败，请稍后重试");
         }
     }
 
-    private int remainingFor(long userUsed, long globalUsed) {
-        long userRemaining = Math.max(0, perUserLimit - userUsed);
+    private int remainingFor(long userUsed, long globalUsed, int userLimit, int globalLimit) {
+        long userRemaining = Math.max(0, userLimit - userUsed);
         long globalRemaining = Math.max(0, globalLimit - globalUsed);
         return (int) Math.min(userRemaining, globalRemaining);
     }
@@ -182,13 +188,26 @@ public class AiUsageLimiter {
                         Map<Long, long[]> userCounts) {
     }
 
-    public record Limits(int parseRemaining, int transcribeRemaining, int dailyLimit) {
+    public record Limits(int parseRemaining, int transcribeRemaining, int imageRemaining,
+                         int dailyLimit, int imageDailyLimit) {
+        public Limits(int parseRemaining, int transcribeRemaining, int dailyLimit) {
+            this(parseRemaining, transcribeRemaining, dailyLimit, dailyLimit, dailyLimit);
+        }
     }
 
     private void validateOperation(String operation) {
-        if (!"parse".equals(operation) && !"transcribe".equals(operation)) {
+        if (!"parse".equals(operation) && !"transcribe".equals(operation)
+                && !"image".equals(operation)) {
             throw new IllegalArgumentException("Unknown AI operation");
         }
+    }
+
+    private int perOperationUserLimit(String operation) {
+        return "image".equals(operation) ? imageUserLimit : perUserLimit;
+    }
+
+    private int perOperationGlobalLimit(String operation) {
+        return "image".equals(operation) ? imageGlobalLimit : globalLimit;
     }
 
     private String userKey(String operation, String day, Long userId) {

@@ -291,6 +291,8 @@ public class AdminServiceImpl extends ServiceImpl<AdminUserMapper, AdminUser> im
         items.add(aiKeyHealth("DeepSeek 文本记账", aiProviderConfig.textAvailable(), "DEEPSEEK_API_KEY"));
         items.add(aiKeyHealth("腾讯 ASR 语音转写", aiProviderConfig.voiceAvailable(),
                 "TENCENT_ASR_SECRET_ID / TENCENT_ASR_SECRET_KEY"));
+        items.add(aiKeyHealth("腾讯 OCR 小票识别", aiProviderConfig.imageAvailable(),
+                "TENCENT_OCR_SECRET_ID / TENCENT_OCR_SECRET_KEY（缺省复用 ASR 密钥）"));
         resp.setItems(items);
         return resp;
     }

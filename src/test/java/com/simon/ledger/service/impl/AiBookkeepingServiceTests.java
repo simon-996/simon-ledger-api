@@ -6,12 +6,14 @@ import com.simon.ledger.entity.LedgerPerson;
 import com.simon.ledger.entity.UserAccount;
 import com.simon.ledger.infrastructure.ai.AiProviderConfig;
 import com.simon.ledger.infrastructure.ai.DeepSeekDraftClient;
+import com.simon.ledger.infrastructure.ai.TencentOcrClient;
 import com.simon.ledger.mapper.LedgerPersonMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.io.ByteArrayInputStream;
 import java.util.List;
 import java.time.Clock;
 import java.time.Instant;
@@ -29,6 +31,7 @@ class AiBookkeepingServiceTests {
     @Mock private AiBookkeepingAccess access;
     @Mock private AiUsageLimiter limiter;
     @Mock private DeepSeekDraftClient provider;
+    @Mock private TencentOcrClient ocr;
     @Mock private LedgerPersonMapper people;
 
     @Test
@@ -49,7 +52,7 @@ class AiBookkeepingServiceTests {
                   {"sourceText":"午饭32元","type":0,"amount":"32","currencyCode":"CNY"}
                 ]}
                 """);
-        AiBookkeepingService service = new AiBookkeepingService(access, limiter, provider, people,
+        AiBookkeepingService service = new AiBookkeepingService(access, limiter, provider, ocr, people,
                 new AiDraftValidator(new com.fasterxml.jackson.databind.ObjectMapper()),
                 new AiParsingContextFactory(),
                 new AiSemanticDraftValidator(new com.fasterxml.jackson.databind.ObjectMapper(), new AiSemanticRules()),
@@ -131,13 +134,93 @@ class AiBookkeepingServiceTests {
     void capabilityExposesRemainingQuotaForTheSignedInUser() {
         when(limiter.killSwitchEnabled()).thenReturn(false);
         when(access.requireAllowed("ledger-1")).thenReturn(context());
-        when(limiter.remaining(7L)).thenReturn(new AiUsageLimiter.Limits(28, 30, 30));
-        var capability = service(new AiParsingContextFactory()).capability("ledger-1");
+        when(limiter.remaining(7L)).thenReturn(new AiUsageLimiter.Limits(28, 30, 4, 30, 10));
+        var capability = service(new AiParsingContextFactory(), imageConfig()).capability("ledger-1");
         assertEquals(true, capability.textAvailable());
         assertEquals(false, capability.voiceAvailable());
         assertEquals(28, capability.remainingParse());
         assertEquals(0, capability.remainingTranscribe());
         assertEquals(30, capability.dailyLimit());
+        assertEquals(4, capability.remainingImage());
+        assertEquals(10, capability.imageDailyLimit());
+    }
+
+    @Test
+    void imageParseUsesOcrTextAndTheSeparateImageQuota() {
+        var permit = mock(AiUsageLimiter.Permit.class);
+        when(limiter.acquire(7L)).thenReturn(permit);
+        when(access.requireAllowed("ledger-1")).thenReturn(context());
+        var person = new LedgerPerson();
+        person.setUuid("p-zhang");
+        person.setName("张三");
+        person.setLedgerId(5L);
+        person.setLinkedUserId(7L);
+        when(people.selectList(any())).thenReturn(List.of(person));
+        when(ocr.extract(any())).thenReturn("便利店早餐100元");
+        when(provider.parse(any(AiParsingContext.class))).thenReturn("""
+                {"entries":[{"sourceText":"便利店早餐100元","type":0,
+                "amount":"100.00","amountExpression":"100","currencyCode":"CNY",
+                "categorySuggestion":"餐饮","note":"便利店早餐","dateExpression":null,"happenedAt":null,
+                "paymentMode":"PERSON_PAID","payerName":"我","participantScope":"ALL",
+                "personNames":[],"excludedPersonNames":[],"splitMode":"EQUAL"}]}
+                """);
+        byte[] image = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0,
+                0, 0x10, 'J', 'F'};
+        var result = service(new AiParsingContextFactory(), imageConfig()).parseImage(
+                "ledger-1", new ByteArrayInputStream(image), image.length, "image/jpeg",
+                "Asia/Shanghai", List.of("餐饮"), List.of("工资"));
+        assertEquals(1, result.getEntries().size());
+        verify(limiter).consume("image", 7L);
+        verify(limiter, never()).consume("parse", 7L);
+        verify(ocr).extract(image);
+        verify(permit).close();
+    }
+
+    @Test
+    void imageParseRefundsImageQuotaWhenProviderFails() {
+        var permit = mock(AiUsageLimiter.Permit.class);
+        when(limiter.acquire(7L)).thenReturn(permit);
+        when(access.requireAllowed("ledger-1")).thenReturn(context());
+        when(people.selectList(any())).thenReturn(List.of());
+        when(ocr.extract(any())).thenReturn("便利店早餐100元");
+        when(provider.parse(any(AiParsingContext.class))).thenThrow(
+                new com.simon.ledger.common.exception.BusinessException(
+                        com.simon.ledger.common.ErrorCode.SYSTEM_ERROR, "AI 超时"));
+        byte[] image = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0,
+                0, 0x10, 'J', 'F'};
+        var service = service(new AiParsingContextFactory(), imageConfig());
+        assertThrows(com.simon.ledger.common.exception.BusinessException.class,
+                () -> service.parseImage("ledger-1", new ByteArrayInputStream(image), image.length,
+                        "image/jpeg", "Asia/Shanghai", null, null));
+        verify(limiter).consume("image", 7L);
+        verify(limiter).refund("image", 7L);
+        verify(limiter, never()).consume("parse", 7L);
+    }
+
+    @Test
+    void oversizedReceiptImageIsRejectedBeforeProviderCalls() {
+        when(access.requireAllowed("ledger-1")).thenReturn(context());
+        var service = service(new AiParsingContextFactory(), imageConfig());
+        var exception = assertThrows(com.simon.ledger.common.exception.BusinessException.class,
+                () -> service.parseImage("ledger-1", new ByteArrayInputStream(new byte[0]),
+                        AiBookkeepingService.MAX_IMAGE_BYTES + 1, "image/jpeg",
+                        "Asia/Shanghai", null, null));
+        assertEquals(com.simon.ledger.common.ErrorCode.PAYLOAD_TOO_LARGE,
+                exception.getErrorCode());
+        verifyNoInteractions(people, limiter, provider, ocr);
+    }
+
+    @Test
+    void invalidReceiptImageIsRejectedBeforeConsumingQuota() {
+        when(access.requireAllowed("ledger-1")).thenReturn(context());
+        var service = service(new AiParsingContextFactory(), imageConfig());
+        var exception = assertThrows(com.simon.ledger.common.exception.BusinessException.class,
+                () -> service.parseImage("ledger-1",
+                        new ByteArrayInputStream(new byte[]{1, 2, 3, 4, 5, 6, 7, 8}),
+                        8, "image/jpeg", "Asia/Shanghai", null, null));
+        assertEquals(com.simon.ledger.common.ErrorCode.BAD_REQUEST,
+                exception.getErrorCode());
+        verifyNoInteractions(limiter, provider, ocr);
     }
 
     @Test
@@ -162,11 +245,21 @@ class AiBookkeepingServiceTests {
     }
 
     private AiBookkeepingService service(AiParsingContextFactory contextFactory) {
-        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-        return new AiBookkeepingService(access, limiter, provider, people,
-                new AiDraftValidator(mapper), contextFactory,
-                new AiSemanticDraftValidator(mapper, new AiSemanticRules()),
+        return service(contextFactory,
                 new AiProviderConfig("test-key", "deepseek-flash", "", ""));
+    }
+
+    private AiBookkeepingService service(AiParsingContextFactory contextFactory,
+                                         AiProviderConfig config) {
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        return new AiBookkeepingService(access, limiter, provider, ocr, people,
+                new AiDraftValidator(mapper), contextFactory,
+                new AiSemanticDraftValidator(mapper, new AiSemanticRules()), config);
+    }
+
+    private static AiProviderConfig imageConfig() {
+        return new AiProviderConfig("test-key", "deepseek-flash", "", "",
+                "ocr-id", "ocr-key");
     }
 
     private static AiParseReq validRequest() {

@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -32,6 +33,18 @@ public class AiBookkeepingController {
     @PostMapping("/parse")
     public Result<AiDraftResp> parse(@PathVariable String ledgerUuid, @Valid @RequestBody AiParseReq request) {
         return Result.ok(service.parse(ledgerUuid, request));
+    }
+
+    @PostMapping(value = "/parse-image", consumes = {"image/jpeg", "image/png", "application/octet-stream"})
+    public Result<AiDraftResp> parseImage(@PathVariable String ledgerUuid,
+                                          @RequestParam String zone,
+                                          @RequestParam(required = false) java.util.List<String> expenseCategories,
+                                          @RequestParam(required = false) java.util.List<String> incomeCategories,
+                                          jakarta.servlet.http.HttpServletRequest request)
+            throws java.io.IOException {
+        return Result.ok(service.parseImage(ledgerUuid, request.getInputStream(),
+                request.getContentLengthLong(), request.getContentType(), zone,
+                expenseCategories, incomeCategories));
     }
 
     @PostMapping(value = "/transcribe",

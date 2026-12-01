@@ -59,6 +59,34 @@ class AiBookkeepingContractTests {
         assertEquals(List.of(), captured.getValue().getIncomeCategories());
     }
 
+    @Test
+    void acceptsReceiptImageAndRejectsNonImageContentTypes() throws Exception {
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(
+                new AiBookkeepingController(service, transcription)).build();
+        AiDraftResp drafts = new AiDraftResp();
+        when(service.parseImage(eq("ledger-1"), any(java.io.InputStream.class),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(),
+                eq("Asia/Shanghai"), eq(List.of("餐饮", "交通")), org.mockito.ArgumentMatchers.isNull()))
+                .thenReturn(drafts);
+        byte[] jpeg = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0,
+                0, 0x10, 'J', 'F'};
+        mvc.perform(post("/api/ledgers/ledger-1/ai-bookkeeping/parse-image")
+                        .contentType("image/jpeg")
+                        .param("zone", "Asia/Shanghai")
+                        .param("expenseCategories", "餐饮", "交通")
+                        .content(jpeg))
+                .andExpect(status().isOk());
+        verify(service).parseImage(eq("ledger-1"), any(java.io.InputStream.class),
+                eq((long) jpeg.length), eq("image/jpeg"), eq("Asia/Shanghai"),
+                eq(List.of("餐饮", "交通")), org.mockito.ArgumentMatchers.isNull());
+
+        mvc.perform(post("/api/ledgers/ledger-1/ai-bookkeeping/parse-image")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .param("zone", "Asia/Shanghai")
+                        .content("{}"))
+                .andExpect(status().isUnsupportedMediaType());
+    }
+
     private com.simon.ledger.entity.Ledger ledger() {
         var ledger = new com.simon.ledger.entity.Ledger();
         ledger.setId(5L);

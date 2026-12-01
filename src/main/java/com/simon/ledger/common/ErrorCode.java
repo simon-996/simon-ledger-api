@@ -7,6 +7,7 @@ public enum ErrorCode {
 
     SUCCESS(0, "ok"),
     BAD_REQUEST(400001, "参数错误"),
+    PAYLOAD_TOO_LARGE(413001, "请求体过大"),
     UNAUTHORIZED(401001, "未登录"),
     FORBIDDEN(403001, "无权限"),
     NOT_FOUND(404001, "资源不存在"),

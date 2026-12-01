@@ -45,7 +45,22 @@ class AiUsageLimiterTests {
         AiUsageLimiter.Limits limits = new AiUsageLimiter(redis, 30, 1000).remaining(7L);
         assertEquals(2, limits.parseRemaining());
         assertEquals(1, limits.transcribeRemaining());
+        assertEquals(10, limits.imageRemaining());
         assertEquals(30, limits.dailyLimit());
+        assertEquals(10, limits.imageDailyLimit());
+    }
+
+    @Test
+    void imageQuotaIsConsumedIndependentlyFromTextQuota() {
+        StringRedisTemplate redis = mock(StringRedisTemplate.class);
+        when(redis.execute(any(RedisScript.class), any(List.class), any(String.class), any(String.class)))
+                .thenReturn(1L);
+        AiUsageLimiter limiter = new AiUsageLimiter(redis, 30, 1000);
+        limiter.consume("image", 7L);
+        verify(redis, times(2)).execute(any(RedisScript.class), any(List.class),
+                any(String.class), any(String.class));
+        verify(redis, never()).execute(any(RedisScript.class), any(List.class),
+                any(String.class), eq("30"));
     }
 
     @Test

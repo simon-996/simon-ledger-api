@@ -63,8 +63,10 @@ class AiSemanticContextTests {
                     List.of(Map.of("type", "message", "content", List.of(Map.of("type", "output_text", "text", draft)))))));
             return response;
         }).when(http).send(any(), any());
-        service = new AiBookkeepingService(access, limiter, new DeepSeekDraftClient(config, mapper, http), people,
-                new AiDraftValidator(mapper), new AiParsingContextFactory(), new AiSemanticDraftValidator(mapper, new AiSemanticRules()), config);
+        service = new AiBookkeepingService(access, limiter, new DeepSeekDraftClient(config, mapper, http),
+                mock(TencentOcrClient.class), people,
+                new AiDraftValidator(mapper), new AiParsingContextFactory(),
+                new AiSemanticDraftValidator(mapper, new AiSemanticRules()), config);
     }
 
     @Test
