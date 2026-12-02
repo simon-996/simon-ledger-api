@@ -16,6 +16,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.ZoneId;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.List;
 
@@ -119,7 +120,14 @@ public class DeepSeekDraftClient {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "AI 文字记账未配置");
         }
         try {
-            String body = mapper.writeValueAsString(payload);
+            // Structured extraction does not benefit from reasoning tokens and the
+            // Responses API enables thinking by default. Disabling it cuts latency
+            // substantially while keeping the JSON schema contract unchanged.
+            var requestBody = new LinkedHashMap<>(payload);
+            requestBody.put("reasoning", Map.of("effort", "none"));
+            requestBody.put("max_output_tokens", 2400);
+            requestBody.put("temperature", 0);
+            String body = mapper.writeValueAsString(requestBody);
             HttpRequest request = HttpRequest.newBuilder(ENDPOINT)
                     .header("Authorization", "Bearer " + config.deepSeekKey())
                     .header("Content-Type", "application/json")
