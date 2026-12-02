@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -156,7 +157,7 @@ class AiBookkeepingServiceTests {
         person.setLedgerId(5L);
         person.setLinkedUserId(7L);
         when(people.selectList(any())).thenReturn(List.of(person));
-        when(ocr.extract(any())).thenReturn("便利店早餐100元");
+        when(ocr.extract(any(), anyBoolean())).thenReturn("便利店早餐100元");
         when(provider.parse(any(AiParsingContext.class))).thenReturn("""
                 {"entries":[{"sourceText":"便利店早餐100元","type":0,
                 "amount":"100.00","amountExpression":"100","currencyCode":"CNY",
@@ -172,7 +173,7 @@ class AiBookkeepingServiceTests {
         assertEquals(1, result.getEntries().size());
         verify(limiter).consume("image", 7L);
         verify(limiter, never()).consume("parse", 7L);
-        verify(ocr).extract(image);
+        verify(ocr).extract(image, false);
         verify(permit).close();
     }
 
@@ -182,7 +183,7 @@ class AiBookkeepingServiceTests {
         when(limiter.acquire(7L)).thenReturn(permit);
         when(access.requireAllowed("ledger-1")).thenReturn(context());
         when(people.selectList(any())).thenReturn(List.of());
-        when(ocr.extract(any())).thenReturn("便利店早餐100元");
+        when(ocr.extract(any(), anyBoolean())).thenReturn("便利店早餐100元");
         when(provider.parse(any(AiParsingContext.class))).thenThrow(
                 new com.simon.ledger.common.exception.BusinessException(
                         com.simon.ledger.common.ErrorCode.SYSTEM_ERROR, "AI 超时"));

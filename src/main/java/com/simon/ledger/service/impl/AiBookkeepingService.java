@@ -114,6 +114,13 @@ public class AiBookkeepingService {
     public AiDraftResp parseImage(String ledgerUuid, InputStream stream, long contentLength,
                                   String contentType, String zone, List<String> expenseCategories,
                                   List<String> incomeCategories) {
+        return parseImage(ledgerUuid, stream, contentLength, contentType, zone,
+                expenseCategories, incomeCategories, false);
+    }
+
+    public AiDraftResp parseImage(String ledgerUuid, InputStream stream, long contentLength,
+                                  String contentType, String zone, List<String> expenseCategories,
+                                  List<String> incomeCategories, boolean minorityLanguages) {
         AiBookkeepingAccess.Context context = access.requireAllowed(ledgerUuid);
         if (!config.imageAvailable()) {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "小票识别尚未配置");
@@ -146,7 +153,7 @@ public class AiBookkeepingService {
         request.setExpenseCategories(expenseCategories);
         request.setIncomeCategories(incomeCategories);
         try (var permit = limiter.acquire(context.user().getId())) {
-            request.setText(ocr.extract(image));
+            request.setText(ocr.extract(image, minorityLanguages));
             var parsingContext = contextFactory.create(context.ledger(), context.user().getId(), zoneId,
                     request, activePeople);
             limiter.consume("image", context.user().getId());

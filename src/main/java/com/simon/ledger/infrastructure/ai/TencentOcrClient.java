@@ -27,6 +27,15 @@ public class TencentOcrClient {
      * never written to disk, object storage, or application logs.
      */
     public String extract(byte[] image) {
+        return extract(image, false);
+    }
+
+    /**
+     * @param minorityLanguages enables Tencent's 100+ language MulOCR mode.
+     *        It is noticeably slower than the default Chinese/English recognizer,
+     *        so callers opt in only for receipts in other languages.
+     */
+    public String extract(byte[] image, boolean minorityLanguages) {
         if (!config.imageAvailable()) {
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "小票识别尚未配置");
         }
@@ -40,6 +49,9 @@ public class TencentOcrClient {
                     config.tencentOcrSecretId(), config.tencentOcrSecretKey()), "ap-shanghai", profile);
             GeneralAccurateOCRRequest request = new GeneralAccurateOCRRequest();
             request.setImageBase64(Base64.getEncoder().encodeToString(image));
+            if (minorityLanguages) {
+                request.setConfigID("MulOCR");
+            }
             var response = client.GeneralAccurateOCR(request);
             if (response == null || response.getTextDetections() == null
                     || response.getTextDetections().length == 0) {

@@ -92,6 +92,9 @@ class DeepSeekDraftClientTests {
                 mapper.getTypeFactory().constructCollectionType(List.class, String.class)));
         assertEquals("EQUAL", input.path("defaultSplitMode").asText());
         assertFalse(body.path("store").asBoolean());
+        assertEquals("none", body.at("/reasoning/effort").asText());
+        assertEquals(2400, body.path("max_output_tokens").asInt());
+        assertEquals(0, body.path("temperature").asDouble(), 0.0001);
         assertTrue(properties.has("participantScope"));
         assertTrue(properties.has("excludedPersonNames"));
         assertTrue(properties.has("dateExpression"));

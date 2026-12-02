@@ -17,9 +17,11 @@ import org.mockito.MockedConstruction;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -42,6 +44,42 @@ class TencentOcrClientTests {
                         .thenReturn(response))) {
             assertEquals("便利店", new TencentOcrClient(imageConfig()).extract(IMAGE));
         }
+    }
+
+    @Test
+    void defaultModeDoesNotEnableMultiLanguageOcr() {
+        var detection = mock(TextDetection.class);
+        when(detection.getDetectedText()).thenReturn("便利店");
+        var response = mock(GeneralAccurateOCRResponse.class);
+        when(response.getTextDetections()).thenReturn(new TextDetection[]{detection});
+        AtomicReference<GeneralAccurateOCRRequest> captured = new AtomicReference<>();
+        try (MockedConstruction<OcrClient> ignored = mockConstruction(OcrClient.class,
+                (client, context) -> when(client.GeneralAccurateOCR(any(GeneralAccurateOCRRequest.class)))
+                        .thenAnswer(invocation -> {
+                            captured.set(invocation.getArgument(0));
+                            return response;
+                        }))) {
+            new TencentOcrClient(imageConfig()).extract(IMAGE);
+        }
+        assertNull(captured.get().getConfigID());
+    }
+
+    @Test
+    void minorityLanguageModeEnablesMultiLanguageOcr() {
+        var detection = mock(TextDetection.class);
+        when(detection.getDetectedText()).thenReturn("ข้าวผัดกุ้ง");
+        var response = mock(GeneralAccurateOCRResponse.class);
+        when(response.getTextDetections()).thenReturn(new TextDetection[]{detection});
+        AtomicReference<GeneralAccurateOCRRequest> captured = new AtomicReference<>();
+        try (MockedConstruction<OcrClient> ignored = mockConstruction(OcrClient.class,
+                (client, context) -> when(client.GeneralAccurateOCR(any(GeneralAccurateOCRRequest.class)))
+                        .thenAnswer(invocation -> {
+                            captured.set(invocation.getArgument(0));
+                            return response;
+                        }))) {
+            new TencentOcrClient(imageConfig()).extract(IMAGE, true);
+        }
+        assertEquals("MulOCR", captured.get().getConfigID());
     }
 
     @Test

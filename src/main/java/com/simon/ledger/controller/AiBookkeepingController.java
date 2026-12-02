@@ -40,11 +40,12 @@ public class AiBookkeepingController {
                                           @RequestParam String zone,
                                           @RequestParam(required = false) java.util.List<String> expenseCategories,
                                           @RequestParam(required = false) java.util.List<String> incomeCategories,
+                                          @RequestParam(defaultValue = "false") boolean minorityLanguages,
                                           jakarta.servlet.http.HttpServletRequest request)
             throws java.io.IOException {
         return Result.ok(service.parseImage(ledgerUuid, request.getInputStream(),
                 request.getContentLengthLong(), request.getContentType(), zone,
-                expenseCategories, incomeCategories));
+                expenseCategories, incomeCategories, minorityLanguages));
     }
 
     @PostMapping(value = "/transcribe",
