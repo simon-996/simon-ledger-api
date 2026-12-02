@@ -66,7 +66,8 @@ class AiBookkeepingContractTests {
         AiDraftResp drafts = new AiDraftResp();
         when(service.parseImage(eq("ledger-1"), any(java.io.InputStream.class),
                 org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(),
-                eq("Asia/Shanghai"), eq(List.of("餐饮", "交通")), org.mockito.ArgumentMatchers.isNull()))
+                eq("Asia/Shanghai"), eq(List.of("餐饮", "交通")), org.mockito.ArgumentMatchers.isNull(),
+                eq(false)))
                 .thenReturn(drafts);
         byte[] jpeg = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0,
                 0, 0x10, 'J', 'F'};
@@ -78,13 +79,36 @@ class AiBookkeepingContractTests {
                 .andExpect(status().isOk());
         verify(service).parseImage(eq("ledger-1"), any(java.io.InputStream.class),
                 eq((long) jpeg.length), eq("image/jpeg"), eq("Asia/Shanghai"),
-                eq(List.of("餐饮", "交通")), org.mockito.ArgumentMatchers.isNull());
+                eq(List.of("餐饮", "交通")), org.mockito.ArgumentMatchers.isNull(), eq(false));
 
         mvc.perform(post("/api/ledgers/ledger-1/ai-bookkeeping/parse-image")
                         .contentType(MediaType.APPLICATION_JSON)
                         .param("zone", "Asia/Shanghai")
                         .content("{}"))
                 .andExpect(status().isUnsupportedMediaType());
+    }
+
+    @Test
+    void forwardsMinorityLanguageOptInToTheOcrService() throws Exception {
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(
+                new AiBookkeepingController(service, transcription)).build();
+        AiDraftResp drafts = new AiDraftResp();
+        when(service.parseImage(eq("ledger-1"), any(java.io.InputStream.class),
+                org.mockito.ArgumentMatchers.anyLong(), org.mockito.ArgumentMatchers.any(),
+                eq("Asia/Bangkok"), org.mockito.ArgumentMatchers.isNull(),
+                org.mockito.ArgumentMatchers.isNull(), eq(true)))
+                .thenReturn(drafts);
+        byte[] jpeg = new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0,
+                0, 0x10, 'J', 'F'};
+        mvc.perform(post("/api/ledgers/ledger-1/ai-bookkeeping/parse-image")
+                        .contentType("image/jpeg")
+                        .param("zone", "Asia/Bangkok")
+                        .param("minorityLanguages", "true")
+                        .content(jpeg))
+                .andExpect(status().isOk());
+        verify(service).parseImage(eq("ledger-1"), any(java.io.InputStream.class),
+                eq((long) jpeg.length), eq("image/jpeg"), eq("Asia/Bangkok"),
+                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(), eq(true));
     }
 
     private com.simon.ledger.entity.Ledger ledger() {
