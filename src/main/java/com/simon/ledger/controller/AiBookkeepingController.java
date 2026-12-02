@@ -50,8 +50,10 @@ public class AiBookkeepingController {
     @PostMapping(value = "/transcribe",
             consumes = {MediaType.APPLICATION_OCTET_STREAM_VALUE, "audio/mp4", "audio/m4a", "audio/aac",
                     "audio/ogg", "audio/opus", "audio/mpeg"})
-    public Result<AiTranscriptionResp> transcribe(@PathVariable String ledgerUuid, jakarta.servlet.http.HttpServletRequest request) throws java.io.IOException {
+    public Result<AiTranscriptionResp> transcribe(@PathVariable String ledgerUuid,
+                                                  @RequestParam(required = false) Integer sampleRate,
+                                                  jakarta.servlet.http.HttpServletRequest request) throws java.io.IOException {
         return Result.ok(transcription.transcribeStream(ledgerUuid, request.getInputStream(),
-                request.getContentLengthLong(), request.getContentType()));
+                request.getContentLengthLong(), request.getContentType(), sampleRate));
     }
 }

@@ -115,6 +115,22 @@ class AiTranscriptionServiceTests {
     }
 
     @Test
+    void resamples22050PcmTo16kBeforeProvider() throws Exception {
+        UserAccount user = new UserAccount();
+        user.setId(7L);
+        when(access.requireAllowed("ledger-1"))
+                .thenReturn(new AiBookkeepingAccess.Context(user, null, null));
+        when(client.transcribe(any(), eq("pcm"))).thenReturn("ok");
+        AiTranscriptionService service = new AiTranscriptionService(access, limiter, client, configured);
+        byte[] pcm = new byte[22050 * 2];
+        service.transcribeStream("ledger-1", new java.io.ByteArrayInputStream(pcm),
+                pcm.length, "application/octet-stream", 22050);
+        var captor = org.mockito.ArgumentCaptor.forClass(byte[].class);
+        verify(client).transcribe(captor.capture(), eq("pcm"));
+        assertEquals(16000 * 2, captor.getValue().length);
+    }
+
+    @Test
     void validPcmReturnsOnlyTranscript() {
         UserAccount user = new UserAccount();
         user.setId(7L);

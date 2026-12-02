@@ -15,7 +15,7 @@ import java.util.Locale;
 @RequiredArgsConstructor
 public class AiTranscriptionService {
     public static final int MAX_PCM_BYTES = 60 * 16000 * 2;
-    public static final int MAX_AUDIO_BYTES = 2_000_000;
+    public static final int MAX_AUDIO_BYTES = 4_000_000;
     private static final int MAX_BASE64_BYTES = 3_000_000;
     private final AiBookkeepingAccess access;
     private final AiUsageLimiter limiter;
@@ -44,11 +44,16 @@ public class AiTranscriptionService {
     }
 
     public AiTranscriptionResp transcribeStream(String ledgerUuid, InputStream stream, long contentLength) {
-        return transcribeStream(ledgerUuid, stream, contentLength, null);
+        return transcribeStream(ledgerUuid, stream, contentLength, null, null);
     }
 
     public AiTranscriptionResp transcribeStream(String ledgerUuid, InputStream stream, long contentLength,
                                                 String contentType) {
+        return transcribeStream(ledgerUuid, stream, contentLength, contentType, null);
+    }
+
+    public AiTranscriptionResp transcribeStream(String ledgerUuid, InputStream stream, long contentLength,
+                                                String contentType, Integer sampleRate) {
         AiBookkeepingAccess.Context context = access.requireAllowed(ledgerUuid);
         try (var permit = limiter.acquire(context.user().getId())) {
             if (contentLength > MAX_AUDIO_BYTES) {
@@ -56,10 +61,38 @@ public class AiTranscriptionService {
             }
             byte[] audio = stream.readNBytes(MAX_AUDIO_BYTES + 1);
             AudioFormat format = resolveFormat(contentType, audio);
+            if (format == AudioFormat.PCM && sampleRate != null && sampleRate > 0
+                    && sampleRate != 16000) {
+                audio = resamplePcm16(audio, sampleRate, 16000);
+            }
             return transcribeAllowed(context, audio, format);
         } catch (java.io.IOException error) {
             throw new BusinessException(ErrorCode.BAD_REQUEST, "录音读取失败");
         }
+    }
+
+    private byte[] resamplePcm16(byte[] pcm, int sourceRate, int targetRate) {
+        int sourceSamples = pcm.length / 2;
+        int targetSamples = (int) Math.round(sourceSamples * (double) targetRate / sourceRate);
+        byte[] output = new byte[targetSamples * 2];
+        for (int i = 0; i < targetSamples; i++) {
+            double position = i * (double) sourceRate / targetRate;
+            int index = (int) position;
+            double fraction = position - index;
+            int sample = readSample(pcm, index);
+            if (index + 1 < sourceSamples) {
+                sample = (int) Math.round(sample * (1 - fraction)
+                        + readSample(pcm, index + 1) * fraction);
+            }
+            output[i * 2] = (byte) (sample & 0xFF);
+            output[i * 2 + 1] = (byte) ((sample >> 8) & 0xFF);
+        }
+        return output;
+    }
+
+    private int readSample(byte[] pcm, int sampleIndex) {
+        int offset = sampleIndex * 2;
+        return (short) ((pcm[offset] & 0xFF) | ((pcm[offset + 1] & 0xFF) << 8));
     }
 
     private AiTranscriptionResp transcribeAllowed(AiBookkeepingAccess.Context context, byte[] audio,
@@ -112,6 +145,9 @@ public class AiTranscriptionService {
     private AudioFormat detectContainerFormat(byte[] audio) {
         if (audio.length >= 8 && audio[4] == 'f' && audio[5] == 't' && audio[6] == 'y' && audio[7] == 'p') {
             return AudioFormat.M4A;
+        }
+        if (audio.length >= 2 && (audio[0] & 0xFF) == 0xFF && (audio[1] & 0xF6) == 0xF0) {
+            return AudioFormat.AAC;
         }
         if (audio.length >= 4 && audio[0] == 'O' && audio[1] == 'g' && audio[2] == 'g' && audio[3] == 'S') {
             return AudioFormat.OGG_OPUS;
